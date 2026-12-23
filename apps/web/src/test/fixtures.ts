@@ -1,4 +1,13 @@
-import type { BudgetPlan, InsightsResponse } from '@budget-plan/shared';
+import {
+  planFigures,
+  SAMPLE_INPUT,
+  type AccountUser,
+  type BudgetPlan,
+  type InsightsResponse,
+  type PlanVersionDetail,
+  type PlanVersionSummary,
+  type SavedPlanDetail,
+} from '@budget-plan/shared';
 
 /** A small, internally consistent plan. The real engine lives in the API and is tested there. */
 export const PLAN: BudgetPlan = {
@@ -244,3 +253,70 @@ export const INSIGHTS: InsightsResponse = {
     reviewGuidelines: ['Reforecast if revenue is 10% below plan for two months in a row.'],
   },
 };
+
+/** The same business in an earlier version: less revenue, a smaller marketing budget. */
+export const EARLIER_PLAN: BudgetPlan = {
+  ...PLAN,
+  snapshot: { ...PLAN.snapshot, cashCoverMonths: 2.1 },
+  health: { ...PLAN.health, score: 68 },
+  allocation: {
+    ...PLAN.allocation,
+    projectedRevenue: 1_000_000,
+    lines: PLAN.allocation.lines.map((line) =>
+      line.category === 'marketing' ? { ...line, proposed: 120_000 } : line,
+    ),
+    totals: { ...PLAN.allocation.totals, proposed: 1_049_748 },
+  },
+};
+
+export const USER: AccountUser = {
+  id: '0193f3a0-0000-7000-8000-000000000001',
+  email: 'ana@example.com',
+};
+
+export const PLAN_ID = '0193f3a0-0000-7000-8000-0000000000aa';
+
+export function versionSummary(
+  number: number,
+  plan: BudgetPlan = PLAN,
+  extra: Partial<PlanVersionSummary> = {},
+): PlanVersionSummary {
+  return {
+    number,
+    createdAt: `2026-12-${10 + number}T12:00:00.000Z`,
+    note: null,
+    hasInsights: false,
+    figures: planFigures(plan),
+    ...extra,
+  };
+}
+
+/** A saved plan with the given versions, oldest first. */
+export function savedPlan(...versions: PlanVersionSummary[]): SavedPlanDetail {
+  const first = versions[0]!;
+  const latest = versions.at(-1)!;
+  return {
+    id: PLAN_ID,
+    name: PLAN.business.name,
+    versionCount: versions.length,
+    createdAt: first.createdAt,
+    updatedAt: latest.createdAt,
+    latest,
+    versions: versions.toReversed(),
+  };
+}
+
+export function versionDetail(
+  summary: PlanVersionSummary,
+  plan: BudgetPlan = PLAN,
+  insights: InsightsResponse | null = null,
+): PlanVersionDetail {
+  return {
+    ...summary,
+    hasInsights: insights !== null,
+    planId: PLAN_ID,
+    input: SAMPLE_INPUT,
+    plan,
+    insights,
+  };
+}

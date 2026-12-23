@@ -1,11 +1,46 @@
-# One container: the API, which also serves the web app. Open http://localhost:3000.
-# Variables come from your shell or from a .env file next to this one (see .env.example).
+# The app, its database and a one-off step that applies database migrations.
+# Open http://localhost:3000. Variables come from your shell or from a .env file next to
+# this one (see .env.example).
 services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: budget
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-budget}
+      POSTGRES_DB: budget_plan
+    ports:
+      # For `npm run dev` and the tests on your machine; the app container does not use it.
+      # Port 5440 and this machine only, so it neither clashes with nor exposes a local Postgres.
+      - '127.0.0.1:${DB_PORT:-5440}:5432'
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U budget -d budget_plan']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # Brings the database schema up to date, then exits. The app starts only after it succeeds.
+  migrate:
+    build:
+      context: .
+      target: build
+    working_dir: /app/apps/api
+    command: ['npx', 'prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://budget:${DB_PASSWORD:-budget}@db:5432/budget_plan
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+
   app:
     build: .
     ports:
       - '${PORT:-3000}:3000'
     environment:
+      DATABASE_URL: postgresql://budget:${DB_PASSWORD:-budget}@db:5432/budget_plan
       # Without a key the app still works; plans are rule-based only.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
@@ -14,5 +49,12 @@ services:
       AI_MAX_TOKENS: ${AI_MAX_TOKENS:-}
       AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-}
       AI_REQUESTS_PER_HOUR: ${AI_REQUESTS_PER_HOUR:-}
+      LOGIN_ATTEMPTS_PER_HOUR: ${LOGIN_ATTEMPTS_PER_HOUR:-}
       LOG_FORMAT: ${LOG_FORMAT:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+volumes:
+  db-data:

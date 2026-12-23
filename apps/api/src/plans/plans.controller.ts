@@ -22,6 +22,7 @@ import { AdvisorError, toHttpException } from '../advisor/advisor.errors.js';
 import { AdvisorService } from '../advisor/advisor.service.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { APP_CONFIG, type AppConfig } from '../config.js';
+import { Database } from '../db/database.js';
 import { buildPlan } from '../engine/engine.js';
 
 const budgetInput = new ZodValidationPipe(BudgetInputSchema);
@@ -31,14 +32,16 @@ export class PlansController {
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(AdvisorService) private readonly advisor: AdvisorService,
+    @Inject(Database) private readonly database: Database,
   ) {}
 
-  /** Tells the web app whether to ask for AI insights at all. */
+  /** Tells the web app what this server can do: AI insights, accounts and saved plans. */
   @Get('meta')
   meta(): MetaResponse {
     return {
       aiEnabled: this.advisor.enabled,
       aiModel: this.advisor.enabled ? this.config.ai.model : null,
+      accountsEnabled: this.database.enabled,
     };
   }
 

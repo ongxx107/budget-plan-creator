@@ -523,7 +523,8 @@ export function PlanForm({
             <p className="privacy-note">
               Your figures are sent to this server to compute the plan
               {aiEnabled ? ', and to Anthropic’s Claude API to write the advice' : ''}. The server
-              does not store them. This form is kept in your browser so you can come back to it.
+              stores them only if you save the plan to an account. This form is kept in your browser
+              so you can come back to it.
             </p>
           </>
         )}

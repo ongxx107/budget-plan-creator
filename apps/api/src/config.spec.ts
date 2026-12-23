@@ -14,7 +14,24 @@ describe('loadConfig', () => {
         timeoutMs: 180_000,
         requestsPerHour: 30,
       },
+      database: { url: null },
+      auth: { attemptsPerHour: 30, passwordHashCost: 15 },
     });
+  });
+
+  it('turns accounts on when a database is configured', () => {
+    const url = 'postgresql://budget:secret@localhost:5440/budget_plan';
+
+    expect(loadConfig({ DATABASE_URL: url }).database.url).toBe(url);
+    expect(loadConfig({ DATABASE_URL: '' }).database.url).toBeNull();
+    expect(loadConfig({ LOGIN_ATTEMPTS_PER_HOUR: '5' }).auth.attemptsPerHour).toBe(5);
+  });
+
+  it('rejects a database URL of another kind without echoing it', () => {
+    const load = () => loadConfig({ DATABASE_URL: 'mysql://budget:secret@localhost/budget_plan' });
+
+    expect(load).toThrow('DATABASE_URL must start with postgresql://');
+    expect(load).not.toThrow(/secret/);
   });
 
   it('logs JSON in production', () => {

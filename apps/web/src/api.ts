@@ -1,11 +1,21 @@
 import type {
+  AccountUser,
   AdvisorInsights,
   ApiErrorBody,
+  AuthResponse,
   BudgetInput,
   BudgetPlan,
+  Credentials,
   InsightsResponse,
   MetaResponse,
+  PlanVersionDetail,
+  PlanVersionSummary,
   ReportFormat,
+  SavedPlanDetail,
+  SavedPlansResponse,
+  SavedPlanSummary,
+  SavePlanRequest,
+  SessionResponse,
   ValidationIssue,
 } from '@budget-plan/shared';
 
@@ -61,9 +71,9 @@ async function toApiError(response: Response): Promise<ApiError> {
   );
 }
 
-function postJson(body: unknown, signal?: AbortSignal): RequestInit {
+function postJson(body: unknown, signal?: AbortSignal, method = 'POST'): RequestInit {
   return {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
@@ -92,15 +102,28 @@ export interface ReportFile {
   fileName: string;
 }
 
+async function toReportFile(response: Response, format: ReportFormat): Promise<ReportFile> {
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `budget-plan.${format}`;
+  return { blob: await response.blob(), fileName };
+}
+
 export async function getReport(
   format: ReportFormat,
   input: BudgetInput,
   insights: AdvisorInsights | null,
 ): Promise<ReportFile> {
-  const response = await call(`/reports/${format}`, postJson({ input, insights }));
-  const disposition = response.headers.get('Content-Disposition') ?? '';
-  const fileName = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `budget-plan.${format}`;
-  return { blob: await response.blob(), fileName };
+  return toReportFile(await call(`/reports/${format}`, postJson({ input, insights })), format);
+}
+
+/** The report of a saved version: rendered by the server from what it stored. */
+export async function getSavedReport(
+  planId: string,
+  number: number,
+  format: ReportFormat,
+): Promise<ReportFile> {
+  const response = await call(`/saved-plans/${planId}/versions/${number}/reports/${format}`);
+  return toReportFile(response, format);
 }
 
 /** Hands a file to the browser's download manager. */
@@ -114,4 +137,73 @@ export function saveFile({ blob, fileName }: ReportFile): void {
   link.remove();
   // Give the browser a moment to start the download before the URL goes away.
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// --- Accounts ------------------------------------------------------------------
+// The session lives in an HttpOnly cookie, which the browser sends by itself.
+
+export async function getSession(): Promise<AccountUser | null> {
+  return ((await (await call('/auth/session')).json()) as SessionResponse).user;
+}
+
+export async function register(credentials: Credentials): Promise<AccountUser> {
+  const response = await call('/auth/register', postJson(credentials));
+  return ((await response.json()) as AuthResponse).user;
+}
+
+export async function signIn(credentials: Credentials): Promise<AccountUser> {
+  const response = await call('/auth/login', postJson(credentials));
+  return ((await response.json()) as AuthResponse).user;
+}
+
+export async function signOut(): Promise<void> {
+  await call('/auth/logout', { method: 'POST' });
+}
+
+// --- Saved plans ---------------------------------------------------------------
+
+export async function listSavedPlans(signal?: AbortSignal): Promise<SavedPlanSummary[]> {
+  const response = await call('/saved-plans', { signal });
+  return ((await response.json()) as SavedPlansResponse).plans;
+}
+
+export async function createSavedPlan(body: SavePlanRequest): Promise<SavedPlanSummary> {
+  return (await call('/saved-plans', postJson(body))).json() as Promise<SavedPlanSummary>;
+}
+
+export async function addPlanVersion(
+  planId: string,
+  body: SavePlanRequest,
+): Promise<SavedPlanSummary> {
+  const response = await call(`/saved-plans/${planId}/versions`, postJson(body));
+  return response.json() as Promise<SavedPlanSummary>;
+}
+
+export async function getSavedPlan(planId: string, signal?: AbortSignal): Promise<SavedPlanDetail> {
+  return (await call(`/saved-plans/${planId}`, { signal })).json() as Promise<SavedPlanDetail>;
+}
+
+export async function getPlanVersion(
+  planId: string,
+  number: number,
+  signal?: AbortSignal,
+): Promise<PlanVersionDetail> {
+  const response = await call(`/saved-plans/${planId}/versions/${number}`, { signal });
+  return response.json() as Promise<PlanVersionDetail>;
+}
+
+export async function attachInsights(
+  planId: string,
+  number: number,
+  insights: InsightsResponse,
+): Promise<PlanVersionSummary> {
+  const response = await call(
+    `/saved-plans/${planId}/versions/${number}/insights`,
+    postJson(insights, undefined, 'PUT'),
+  );
+  return response.json() as Promise<PlanVersionSummary>;
+}
+
+export async function deleteSavedPlan(planId: string): Promise<void> {
+  await call(`/saved-plans/${planId}`, { method: 'DELETE' });
 }

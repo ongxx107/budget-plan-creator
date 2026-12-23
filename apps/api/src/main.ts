@@ -31,3 +31,8 @@ logger.log(
     ? `AI advisor on (${config.ai.model}, effort ${config.ai.effort})`
     : 'AI advisor off: no Anthropic credential found. Plans are rule-based only.',
 );
+logger.log(
+  config.database.url
+    ? 'Accounts and saved plans on'
+    : 'Accounts and saved plans off: DATABASE_URL is not set. Nothing is stored.',
+);

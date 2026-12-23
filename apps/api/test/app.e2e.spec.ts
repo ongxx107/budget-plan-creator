@@ -1,46 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type Anthropic from '@anthropic-ai/sdk';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { Test } from '@nestjs/testing';
 import { SAMPLE_INPUT, type BudgetPlan } from '@budget-plan/shared';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ANTHROPIC_CLIENT } from '../src/advisor/advisor.service.js';
-import { AppModule } from '../src/app.module.js';
-import { APP_CONFIG, type AppConfig } from '../src/config.js';
-import { configureApp } from '../src/setup.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp, fakeAnthropic, FINAL_MESSAGE } from './app.js';
 import { SAMPLE_INSIGHTS, testConfig } from './fixtures.js';
-
-const FINAL_MESSAGE = {
-  model: 'claude-opus-5-5',
-  stop_reason: 'end_turn',
-  stop_details: null,
-  usage: { input_tokens: 4200, output_tokens: 900 },
-  parsed_output: SAMPLE_INSIGHTS,
-};
-
-/** Stands in for the Anthropic client; `finalMessage` decides what the "model" answers. */
-function fakeAnthropic() {
-  const finalMessage = vi.fn<() => Promise<object>>(() => Promise.resolve(FINAL_MESSAGE));
-  const stream = vi.fn<() => { finalMessage: typeof finalMessage }>(() => ({ finalMessage }));
-  const client = { beta: { messages: { stream } } };
-  return { client: client as unknown as Anthropic, finalMessage };
-}
-
-async function createApp(config: AppConfig, client: Anthropic | null) {
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-    .overrideProvider(APP_CONFIG)
-    .useValue(config)
-    .overrideProvider(ANTHROPIC_CLIENT)
-    .useValue(client)
-    .compile();
-  const app = configureApp(
-    moduleRef.createNestApplication<NestExpressApplication>({ logger: false }),
-  );
-  await app.init();
-  return app;
-}
 
 const invalidInput = {
   ...SAMPLE_INPUT,
@@ -69,7 +34,11 @@ describe('API', () => {
 
   describe('GET /api/meta', () => {
     it('says the AI advisor is available and which model writes', async () => {
-      await http().get('/api/meta').expect(200, { aiEnabled: true, aiModel: 'claude-opus-5-5' });
+      await http().get('/api/meta').expect(200, {
+        aiEnabled: true,
+        aiModel: 'claude-opus-5-5',
+        accountsEnabled: false,
+      });
     });
   });
 
@@ -246,6 +215,14 @@ describe('API', () => {
       expect(replaced.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
     });
 
+    it('may not be kept by browsers or proxies', async () => {
+      const plan = await http().post('/api/plans').send(SAMPLE_INPUT).expect(200);
+      const missing = await http().get('/api/nope').expect(404);
+
+      expect(plan.headers['cache-control']).toBe('no-store');
+      expect(missing.headers['cache-control']).toBe('no-store');
+    });
+
     it('does not advertise the framework', async () => {
       const response = await http().get('/api/health');
 
@@ -290,7 +267,7 @@ describe('API without AI credentials', () => {
   it('tells the web app that AI insights are off', async () => {
     await request(app.getHttpServer())
       .get('/api/meta')
-      .expect(200, { aiEnabled: false, aiModel: null });
+      .expect(200, { aiEnabled: false, aiModel: null, accountsEnabled: false });
   });
 
   it('answers 503 for insights', async () => {
@@ -327,5 +304,39 @@ describe('advisor rate limit', () => {
     expect(anthropic.finalMessage).toHaveBeenCalledTimes(2);
     // The plan itself is never rate limited.
     await http().post('/api/plans').send(SAMPLE_INPUT).expect(200);
+  });
+});
+
+describe('API without a database', () => {
+  let app: NestExpressApplication;
+
+  beforeAll(async () => {
+    app = await createApp(testConfig(), null);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('reports nobody as signed in, so the web app can load', async () => {
+    await request(app.getHttpServer()).get('/api/auth/session').expect(200, { user: null });
+  });
+
+  it('answers 503 for accounts and saved plans', async () => {
+    const credentials = { email: 'ana@example.com', password: 'correct horse battery' };
+
+    for (const path of ['/api/auth/register', '/api/auth/login']) {
+      const response = await request(app.getHttpServer()).post(path).send(credentials).expect(503);
+      expect(response.body.code).toBe('ACCOUNTS_DISABLED');
+    }
+    const response = await request(app.getHttpServer()).get('/api/saved-plans').expect(503);
+    expect(response.body.code).toBe('ACCOUNTS_DISABLED');
+  });
+
+  it('lets a browser with a stale cookie sign out', async () => {
+    await request(app.getHttpServer())
+      .post('/api/auth/logout')
+      .set('Cookie', `bpc_session=${'a'.repeat(43)}`)
+      .expect(204);
   });
 });

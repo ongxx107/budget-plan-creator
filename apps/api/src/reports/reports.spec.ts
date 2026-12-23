@@ -6,7 +6,7 @@ import { buildReportDocument, type Block } from './document.js';
 import { renderHtml } from './html.js';
 import { renderMarkdown } from './markdown.js';
 import { pdfSafe, renderPdf } from './pdf.js';
-import { fileName } from './reports.controller.js';
+import { fileName } from './render.js';
 
 const DATE = new Date('2026-12-23T10:00:00Z');
 const AI_NOTE = 'Written by the AI advisor from the figures in this report.';

@@ -15,6 +15,9 @@ export function testConfig(ai: Partial<AppConfig['ai']> = {}): AppConfig {
       requestsPerHour: 1000,
       ...ai,
     },
+    // No database: the suites that need one build their own configuration.
+    database: { url: null },
+    auth: { attemptsPerHour: 1000, passwordHashCost: 10 },
   };
 }
 

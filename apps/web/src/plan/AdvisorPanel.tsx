@@ -25,6 +25,25 @@ export function AdvisorPanel({ advisor, onRetry }: AdvisorPanelProps) {
     );
   }
 
+  if (advisor.status === 'idle') {
+    return (
+      <section className="card advisor" aria-labelledby="advisor-title">
+        <div className="card-head">
+          <h3 id="advisor-title">AI advisor</h3>
+          <SourceTag source="ai" />
+        </div>
+        <p>
+          This version was saved without AI advice. The advisor can read it now and add a written
+          summary and advice specific to this business.
+        </p>
+        <button type="button" className="button" onClick={onRetry}>
+          <Icon name="ai" />
+          Ask the AI advisor
+        </button>
+      </section>
+    );
+  }
+
   if (advisor.status === 'loading') {
     return (
       <section className="card advisor" aria-labelledby="advisor-title" aria-busy="true">

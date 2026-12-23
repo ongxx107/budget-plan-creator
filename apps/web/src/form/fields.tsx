@@ -76,6 +76,7 @@ interface TextFieldProps extends FieldShellProps {
   placeholder?: string;
   maxLength?: number;
   autoComplete?: string;
+  type?: 'text' | 'email' | 'password';
 }
 
 export function TextField({
@@ -92,6 +93,7 @@ export function TextField({
   placeholder,
   maxLength,
   autoComplete = 'off',
+  type = 'text',
 }: TextFieldProps) {
   const { id, hintId, errorId, describedBy } = useFieldIds(hint, error);
   return (
@@ -106,7 +108,7 @@ export function TextField({
         <input
           id={id}
           name={name}
-          type="text"
+          type={type}
           inputMode={numeric ? 'decimal' : undefined}
           value={value}
           placeholder={placeholder}

@@ -5,6 +5,8 @@ import { ApiError } from '../api.ts';
 export type AdvisorState =
   /** The server has no AI credentials: the plan is rule-based only. */
   | { status: 'off' }
+  /** A saved version the advisor has not written for. Asking costs money, so it waits to be asked. */
+  | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'ready'; response: InsightsResponse }
   | { status: 'error'; message: string; retryable: boolean };

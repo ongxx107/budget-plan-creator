@@ -3,6 +3,8 @@ node_modules
 
 # Build output
 dist
+# The Prisma client, generated from apps/api/prisma/schema.prisma
+generated
 *.tsbuildinfo
 coverage
 

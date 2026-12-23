@@ -1,0 +1,76 @@
+// The database holds accounts and saved plans. Computing a plan needs no database at all.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String      @id @default(uuid(7)) @db.Uuid
+  /// Trimmed and lower-cased before it is stored, so the unique index is case-insensitive.
+  email        String      @unique
+  passwordHash String      @map("password_hash")
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  sessions     Session[]
+  plans        SavedPlan[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  /// SHA-256 of the token in the browser's cookie. The token itself is never stored.
+  tokenHash String   @unique @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+/// One business's plan as it changes over time. Its content lives in the versions.
+model SavedPlan {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  userId       String        @map("user_id") @db.Uuid
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The business name of the latest version.
+  name         String
+  /// Also the number of the latest version: versions are numbered from 1 and never deleted singly.
+  versionCount Int           @default(0) @map("version_count")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @default(now()) @map("updated_at") @db.Timestamptz(3)
+  versions     PlanVersion[]
+
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("saved_plans")
+}
+
+/// A plan as it was saved: what was entered, what the engine computed, what the advisor wrote.
+model PlanVersion {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  planId      String    @map("plan_id") @db.Uuid
+  savedPlan   SavedPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  number      Int
+  note        String?
+  /// BudgetInput
+  input       Json
+  /// BudgetPlan, as computed when the version was saved. Kept so history stays what the user saw.
+  plan        Json
+  /// PlanVersionFigures: the few figures the lists show, so they need not load `plan`.
+  figures     Json
+  /// InsightsResponse; null when the advisor has not written for this version.
+  insights    Json?
+  /// Whether `insights` is set, so lists can say so without loading it.
+  hasInsights Boolean   @default(false) @map("has_insights")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([planId, number])
+  @@map("plan_versions")
+}

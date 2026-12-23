@@ -1,24 +1,17 @@
-import {
-  REPORT_FORMATS,
-  REPORT_FORMAT_LABELS,
-  type AdvisorInsights,
-  type BudgetInput,
-  type ReportFormat,
-} from '@budget-plan/shared';
+import { REPORT_FORMATS, REPORT_FORMAT_LABELS, type ReportFormat } from '@budget-plan/shared';
 import { useState } from 'react';
-import { ApiError, getReport, saveFile } from '../api.ts';
+import { ApiError, saveFile, type ReportFile } from '../api.ts';
 import { Icon } from '../components/Icon.tsx';
 
 interface ReportDownloadsProps {
-  input: BudgetInput;
-  /** Included in the report when the advisor has answered. */
-  insights: AdvisorInsights | null;
+  /** Asks the server for the report: of the plan on screen, or of a saved version. */
+  getFile: (format: ReportFormat) => Promise<ReportFile>;
   /** The advisor is still writing: a report downloaded now would not have its part. */
   advisorPending: boolean;
 }
 
 /** Download buttons for the report in each format. */
-export function ReportDownloads({ input, insights, advisorPending }: ReportDownloadsProps) {
+export function ReportDownloads({ getFile, advisorPending }: ReportDownloadsProps) {
   const [busy, setBusy] = useState<ReportFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,7 +20,7 @@ export function ReportDownloads({ input, insights, advisorPending }: ReportDownl
     setBusy(format);
     setError(null);
     try {
-      saveFile(await getReport(format, input, insights));
+      saveFile(await getFile(format));
     } catch (caught) {
       setError(
         caught instanceof ApiError ? caught.message : 'The report could not be created. Try again.',

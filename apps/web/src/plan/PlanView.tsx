@@ -3,57 +3,69 @@ import {
   PRIMARY_GOAL_LABELS,
   RISK_TOLERANCE_LABELS,
   STAGE_LABELS,
-  type BudgetInput,
   type BudgetPlan,
 } from '@budget-plan/shared';
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Icon } from '../components/Icon.tsx';
 import type { AdvisorState } from './advisor.ts';
 import { AdvisorPanel } from './AdvisorPanel.tsx';
 import { Allocation } from './Allocation.tsx';
 import { Overview } from './Overview.tsx';
 import { Recommendations } from './Recommendations.tsx';
-import { ReportDownloads } from './ReportDownloads.tsx';
 import { Reserves } from './Reserves.tsx';
 import { Review } from './Review.tsx';
 import { Risks } from './Risks.tsx';
 
-const SECTIONS = [
-  { id: 'overview', title: 'Overview' },
-  { id: 'allocation', title: 'Budget allocation' },
-  { id: 'recommendations', title: 'Recommendations' },
-  { id: 'emergency-fund', title: 'Emergency fund' },
-  { id: 'risks', title: 'Risks and contingency' },
-  { id: 'review', title: 'Review and adjustment' },
-] as const;
-
 interface PlanViewProps {
-  input: BudgetInput;
   plan: BudgetPlan;
   advisor: AdvisorState;
-  onRetryAdvisor: () => void;
-  onEdit: () => void;
+  /** Asks the advisor (again): after an error, or for a saved version without advice. */
+  onAskAdvisor: () => void;
+  /** The line above the title. */
+  eyebrow?: string;
+  /** The buttons beside the title. */
+  actions: ReactNode;
+  /** A strip under the title: where the plan is saved, or which version this is. */
+  banner?: ReactNode;
+  /** One more section after the plan's own, such as the history of a saved plan. */
+  extra?: { id: string; title: string; content: ReactNode };
 }
 
 /** The plan as a dashboard: the same sections, in the same order, as the downloadable report. */
-export function PlanView({ input, plan, advisor, onRetryAdvisor, onEdit }: PlanViewProps) {
+export function PlanView({
+  plan,
+  advisor,
+  onAskAdvisor,
+  eyebrow = 'Budget plan',
+  actions,
+  banner,
+  extra,
+}: PlanViewProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const { business } = plan;
   const insights = advisor.status === 'ready' ? advisor.response.insights : null;
 
-  // The form was replaced by the plan: start at its top, and tell screen readers where they are.
+  // Another page was replaced by the plan: start at its top, and tell screen readers where they are.
   useEffect(() => {
     window.scrollTo(0, 0);
     titleRef.current?.focus({ preventScroll: true });
   }, []);
 
   const employees = `${business.employees} ${business.employees === 1 ? 'employee' : 'employees'}`;
+  const sections = [
+    { id: 'overview', title: 'Overview' },
+    { id: 'allocation', title: 'Budget allocation' },
+    { id: 'recommendations', title: 'Recommendations' },
+    { id: 'emergency-fund', title: 'Emergency fund' },
+    { id: 'risks', title: 'Risks and contingency' },
+    { id: 'review', title: 'Review and adjustment' },
+    ...(extra ? [{ id: extra.id, title: extra.title }] : []),
+  ];
 
   return (
     <div className="plan-page">
       <header className="plan-head">
         <div>
-          <p className="eyebrow">Budget plan</p>
+          <p className="eyebrow">{eyebrow}</p>
           <h1 ref={titleRef} tabIndex={-1}>
             {business.name}
           </h1>
@@ -63,22 +75,14 @@ export function PlanView({ input, plan, advisor, onRetryAdvisor, onEdit }: PlanV
             {RISK_TOLERANCE_LABELS[business.riskTolerance]} risk tolerance
           </p>
         </div>
-        <div className="plan-actions">
-          <button type="button" className="button" onClick={onEdit}>
-            <Icon name="back" />
-            Edit inputs
-          </button>
-          <ReportDownloads
-            input={input}
-            insights={insights}
-            advisorPending={advisor.status === 'loading'}
-          />
-        </div>
+        <div className="plan-actions">{actions}</div>
       </header>
+
+      {banner}
 
       <nav className="section-nav" aria-label="Plan sections">
         <ul>
-          {SECTIONS.map((section) => (
+          {sections.map((section) => (
             <li key={section.id}>
               <a href={`#${section.id}`}>{section.title}</a>
             </li>
@@ -86,31 +90,35 @@ export function PlanView({ input, plan, advisor, onRetryAdvisor, onEdit }: PlanV
         </ul>
       </nav>
 
-      <Section id="overview">
+      <Section id="overview" title="Overview">
         <Overview plan={plan} />
-        <AdvisorPanel advisor={advisor} onRetry={onRetryAdvisor} />
+        <AdvisorPanel advisor={advisor} onRetry={onAskAdvisor} />
       </Section>
-      <Section id="allocation">
+      <Section id="allocation" title="Budget allocation">
         <Allocation plan={plan} />
       </Section>
-      <Section id="recommendations">
+      <Section id="recommendations" title="Recommendations">
         <Recommendations plan={plan} insights={insights} />
       </Section>
-      <Section id="emergency-fund">
+      <Section id="emergency-fund" title="Emergency fund">
         <Reserves plan={plan} />
       </Section>
-      <Section id="risks">
+      <Section id="risks" title="Risks and contingency">
         <Risks plan={plan} insights={insights} />
       </Section>
-      <Section id="review">
+      <Section id="review" title="Review and adjustment">
         <Review plan={plan} insights={insights} />
       </Section>
+      {extra && (
+        <Section id={extra.id} title={extra.title}>
+          {extra.content}
+        </Section>
+      )}
     </div>
   );
 }
 
-function Section({ id, children }: { id: (typeof SECTIONS)[number]['id']; children: ReactNode }) {
-  const title = SECTIONS.find((section) => section.id === id)?.title;
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section id={id} className="plan-section" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>{title}</h2>

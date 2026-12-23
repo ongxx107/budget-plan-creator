@@ -25,5 +25,5 @@
       }
     ]
   },
-  "ignorePatterns": ["**/dist/**", "**/node_modules/**"]
+  "ignorePatterns": ["**/dist/**", "**/generated/**", "**/node_modules/**"]
 }

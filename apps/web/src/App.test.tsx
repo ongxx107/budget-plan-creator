@@ -1,56 +1,24 @@
-import { SAMPLE_INPUT, type ApiErrorBody, type MetaResponse } from '@budget-plan/shared';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { SAMPLE_INPUT } from '@budget-plan/shared';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import App from './App.tsx';
+import {
+  AI_OFF,
+  AI_ON,
+  apiError,
+  createSamplePlan,
+  json,
+  mockApi,
+  renderApp,
+  submitForm,
+  type Handler,
+} from './test/app.tsx';
 import { INSIGHTS, PLAN } from './test/fixtures.ts';
-
-type Handler = (init?: RequestInit) => Response | Promise<Response>;
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-
-const apiError = (statusCode: number, code: string, message: string) =>
-  json({ statusCode, code, message } satisfies ApiErrorBody, statusCode);
-
-const AI_ON: MetaResponse = { aiEnabled: true, aiModel: 'claude-opus-5-5' };
-const AI_OFF: MetaResponse = { aiEnabled: false, aiModel: null };
-
-/** Replaces `fetch` with the given routes; a request to any other path fails the test. */
-function mockApi(routes: Record<string, Handler>) {
-  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
-    async (url, init) => {
-      const handler = routes[url];
-      if (!handler) throw new Error(`Unexpected request to ${url}`);
-      return handler(init);
-    },
-  );
-  vi.stubGlobal('fetch', fetchMock);
-  return {
-    callsTo: (url: string) => fetchMock.mock.calls.filter(([called]) => called === url),
-    bodyOf: (url: string) => {
-      const call = fetchMock.mock.calls.findLast(([called]) => called === url);
-      return JSON.parse(String(call?.[1]?.body)) as Record<string, unknown>;
-    },
-  };
-}
-
-/** Loads the sample business and walks the four steps to the finished plan. */
-async function createSamplePlan(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole('button', { name: 'Load sample business' }));
-  await user.click(screen.getByRole('button', { name: 'Continue' }));
-  await user.click(screen.getByRole('button', { name: 'Continue' }));
-  await user.click(screen.getByRole('button', { name: 'Continue' }));
-  await user.click(screen.getByRole('button', { name: 'Create budget plan' }));
-}
 
 describe('the form', () => {
   it('starts on the first step', async () => {
     mockApi({ '/api/meta': () => json(AI_OFF) });
-    render(<App />);
+    renderApp();
 
     expect(screen.getByRole('heading', { name: 'About the business' })).toBeInTheDocument();
     expect(await screen.findByText('Rule-based mode')).toBeInTheDocument();
@@ -59,7 +27,7 @@ describe('the form', () => {
   it('holds the user on a step until its fields are valid, and focuses the first problem', async () => {
     mockApi({ '/api/meta': () => json(AI_OFF) });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await user.click(screen.getByRole('button', { name: 'Continue' }));
 
@@ -81,7 +49,7 @@ describe('the form', () => {
   it('adds up expenses and profit while the user types', async () => {
     mockApi({ '/api/meta': () => json(AI_OFF) });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
     await user.type(screen.getByLabelText('Business name'), 'Corner Shop');
     await user.type(screen.getByLabelText('Employees'), '3');
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -103,11 +71,11 @@ describe('the form', () => {
   it('keeps the form in the browser between visits', async () => {
     mockApi({ '/api/meta': () => json(AI_OFF) });
     const user = userEvent.setup();
-    const first = render(<App />);
+    const first = renderApp();
     await user.type(screen.getByLabelText('Business name'), 'Corner Shop');
     first.unmount();
 
-    render(<App />);
+    renderApp();
 
     expect(screen.getByLabelText('Business name')).toHaveValue('Corner Shop');
 
@@ -123,7 +91,7 @@ describe('the form', () => {
       '/api/plans': () => apiError(500, 'INTERNAL_ERROR', 'Something went wrong on our side.'),
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -137,7 +105,7 @@ describe('the form', () => {
       '/api/plans': () => Promise.reject(new TypeError('Failed to fetch')),
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -149,7 +117,7 @@ describe('the plan', () => {
   it('shows the computed plan for the figures that were entered', async () => {
     const api = mockApi({ '/api/meta': () => json(AI_OFF), '/api/plans': () => json(PLAN) });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -189,7 +157,7 @@ describe('the plan', () => {
   it('is rule-based, and says so, when the server has no AI advisor', async () => {
     const api = mockApi({ '/api/meta': () => json(AI_OFF), '/api/plans': () => json(PLAN) });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -212,7 +180,7 @@ describe('the plan', () => {
       '/api/plans/insights': () => new Promise<Response>((resolve) => (answer = resolve)),
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -254,7 +222,7 @@ describe('the plan', () => {
       '/api/plans/insights': insights,
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -276,7 +244,7 @@ describe('the plan', () => {
       '/api/plans/insights': () => apiError(429, 'AI_RATE_LIMITED', 'You have reached the limit.'),
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
 
     await createSamplePlan(user);
 
@@ -291,7 +259,7 @@ describe('the plan', () => {
       '/api/plans/insights': () => json(INSIGHTS),
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
     await createSamplePlan(user);
     await screen.findByRole('region', { name: 'Advisor’s summary' });
 
@@ -299,10 +267,7 @@ describe('the plan', () => {
 
     expect(screen.getByLabelText('Business name')).toHaveValue('Harbor Street Coffee Roasters');
 
-    await user.click(screen.getByRole('button', { name: 'Continue' }));
-    await user.click(screen.getByRole('button', { name: 'Continue' }));
-    await user.click(screen.getByRole('button', { name: 'Continue' }));
-    await user.click(screen.getByRole('button', { name: 'Create budget plan' }));
+    await submitForm(user);
 
     expect(await screen.findByRole('region', { name: 'Advisor’s summary' })).toBeInTheDocument();
     expect(api.callsTo('/api/plans')).toHaveLength(2);
@@ -320,7 +285,7 @@ describe('the plan', () => {
       },
     });
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
     await createSamplePlan(user);
     await screen.findByText('The AI advisor is reading your plan.', { exact: false });
 
@@ -361,7 +326,7 @@ describe('report downloads', () => {
     });
     const { saved } = stubDownloads();
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
     await createSamplePlan(user);
     await screen.findByRole('region', { name: 'Advisor’s summary' });
 
@@ -383,7 +348,7 @@ describe('report downloads', () => {
     });
     const { saved } = stubDownloads();
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
     await createSamplePlan(user);
 
     await user.click(await screen.findByRole('button', { name: 'Download report as Markdown' }));
@@ -401,7 +366,7 @@ describe('report downloads', () => {
     });
     const { saved } = stubDownloads();
     const user = userEvent.setup();
-    render(<App />);
+    renderApp();
     await createSamplePlan(user);
 
     await user.click(await screen.findByRole('button', { name: 'Download report as HTML' }));

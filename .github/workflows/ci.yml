@@ -13,6 +13,23 @@ jobs:
   check:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
+    services:
+      # For the tests of accounts and saved plans, which run against a real database.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: budget
+          POSTGRES_PASSWORD: budget
+          POSTGRES_DB: budget_plan_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U budget -d budget_plan_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://budget:budget@localhost:5432/budget_plan_test
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -27,25 +44,35 @@ jobs:
       - run: npm run build
 
   docker:
-    name: Docker image builds and starts
+    name: Docker images build, migrate and start
     needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t budget-plan-creator .
+      # The database, the migrations and the app, as `docker compose up` starts them.
+      - run: docker compose up -d --build
       - name: Smoke test
         run: |
-          docker run -d --name app -p 3000:3000 budget-plan-creator
-          for i in $(seq 1 20); do curl -fsS localhost:3000/api/health && break; sleep 1; done
+          for i in $(seq 1 60); do curl -fsS localhost:3000/api/health && break; sleep 1; done
           # The image has production dependencies only, so check that it can really compute a
-          # plan, render a PDF and serve the web app. No API key: the advisor must be off.
-          curl -fsS localhost:3000/api/meta | grep '"aiEnabled":false'
+          # plan, render a PDF, serve the web app and use the database. No API key: the
+          # advisor must be off.
+          curl -fsS localhost:3000/api/meta | grep '"aiEnabled":false' | grep '"accountsEnabled":true'
           curl -fsS -H 'Content-Type: application/json' -d @samples/budget-input.json \
             localhost:3000/api/plans | grep '"projectedRevenue":1161120'
-          jq '{input: .}' samples/budget-input.json > report-request.json
-          curl -fsS -H 'Content-Type: application/json' -d @report-request.json \
+          jq '{input: .}' samples/budget-input.json > request.json
+          curl -fsS -H 'Content-Type: application/json' -d @request.json \
             localhost:3000/api/reports/pdf | head -c 5 | grep '%PDF-'
           curl -fsS localhost:3000/ | grep '<div id="root">'
+          # A page of the web app that is not a file: the server must still answer with the app.
+          curl -fsS localhost:3000/plans | grep '<div id="root">'
+          # An account, a saved plan, and the plan read back from the database.
+          curl -fsS -c cookies.txt -H 'Content-Type: application/json' \
+            -d '{"email":"smoke@example.com","password":"smoke-test-only"}' \
+            localhost:3000/api/auth/register | grep '"email":"smoke@example.com"'
+          curl -fsS -b cookies.txt -H 'Content-Type: application/json' -d @request.json \
+            localhost:3000/api/saved-plans | grep '"versionCount":1'
+          curl -fsS -b cookies.txt localhost:3000/api/saved-plans | grep '"projectedRevenue":1161120'
       - name: Container logs
         if: failure()
-        run: docker logs app
+        run: docker compose logs

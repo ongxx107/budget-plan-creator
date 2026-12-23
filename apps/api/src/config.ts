@@ -17,6 +17,16 @@ export interface AppConfig {
     /** How many advisor requests one client address may make per hour. */
     requestsPerHour: number;
   };
+  database: {
+    /** Postgres connection string. Null means no accounts and no saved plans. */
+    url: string | null;
+  };
+  auth: {
+    /** How many sign-in and sign-up attempts one client address may make per hour. */
+    attemptsPerHour: number;
+    /** Work factor of the password hash: scrypt's N is 2 to this power. Tests lower it. */
+    passwordHashCost: number;
+  };
 }
 
 /** DI token for {@link AppConfig}. */
@@ -35,6 +45,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       timeoutMs: readPositiveInt(env, 'AI_TIMEOUT_SECONDS', 180) * 1000,
       requestsPerHour: readPositiveInt(env, 'AI_REQUESTS_PER_HOUR', 30),
     },
+    database: { url: readDatabaseUrl(env) },
+    auth: {
+      attemptsPerHour: readPositiveInt(env, 'LOGIN_ATTEMPTS_PER_HOUR', 30),
+      passwordHashCost: 15,
+    },
   };
 }
 
@@ -46,6 +61,16 @@ function readPositiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number)
     throw new Error(`${name} must be a positive integer, got "${raw}"`);
   }
   return value;
+}
+
+function readDatabaseUrl(env: NodeJS.ProcessEnv): string | null {
+  const raw = env.DATABASE_URL;
+  if (raw === undefined || raw === '') return null;
+  if (!/^postgres(ql)?:\/\//.test(raw)) {
+    // The value is a credential, so it is not echoed.
+    throw new Error('DATABASE_URL must start with postgresql://');
+  }
+  return raw;
 }
 
 function readLogFormat(env: NodeJS.ProcessEnv): AppConfig['logFormat'] {
