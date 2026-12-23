@@ -1,0 +1,18 @@
+# One container: the API, which also serves the web app. Open http://localhost:3000.
+# Variables come from your shell or from a .env file next to this one (see .env.example).
+services:
+  app:
+    build: .
+    ports:
+      - '${PORT:-3000}:3000'
+    environment:
+      # Without a key the app still works; plans are rule-based only.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      AI_EFFORT: ${AI_EFFORT:-}
+      AI_ENABLED: ${AI_ENABLED:-}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-}
+      AI_REQUESTS_PER_HOUR: ${AI_REQUESTS_PER_HOUR:-}
+      LOG_FORMAT: ${LOG_FORMAT:-}
+    restart: unless-stopped

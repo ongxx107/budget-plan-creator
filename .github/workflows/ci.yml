@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    name: Docker image builds and starts
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t budget-plan-creator .
+      - name: Smoke test
+        run: |
+          docker run -d --name app -p 3000:3000 budget-plan-creator
+          for i in $(seq 1 20); do curl -fsS localhost:3000/api/health && break; sleep 1; done
+          # The image has production dependencies only, so check that it can really compute a
+          # plan, render a PDF and serve the web app. No API key: the advisor must be off.
+          curl -fsS localhost:3000/api/meta | grep '"aiEnabled":false'
+          curl -fsS -H 'Content-Type: application/json' -d @samples/budget-input.json \
+            localhost:3000/api/plans | grep '"projectedRevenue":1161120'
+          jq '{input: .}' samples/budget-input.json > report-request.json
+          curl -fsS -H 'Content-Type: application/json' -d @report-request.json \
+            localhost:3000/api/reports/pdf | head -c 5 | grep '%PDF-'
+          curl -fsS localhost:3000/ | grep '<div id="root">'
+      - name: Container logs
+        if: failure()
+        run: docker logs app

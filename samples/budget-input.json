@@ -1,0 +1,40 @@
+{
+  "business": {
+    "name": "Harbor Street Coffee Roasters",
+    "industry": "ecommerce",
+    "stage": "growth",
+    "employees": 9,
+    "currency": "USD"
+  },
+  "financials": {
+    "period": "monthly",
+    "revenue": 82000,
+    "expenses": {
+      "payroll": 13800,
+      "cogs": 33000,
+      "rent": 2400,
+      "marketing": 9800,
+      "technology": 5200,
+      "operations": 2900,
+      "professional_fees": 1100,
+      "insurance": 900,
+      "debt_service": 1800,
+      "rnd": 0,
+      "other": 6400
+    },
+    "cashReserves": 120000,
+    "debtBalance": 58000,
+    "expectedGrowthPct": 18,
+    "revenueStability": "seasonal"
+  },
+  "goals": {
+    "primaryGoal": "grow_revenue",
+    "riskTolerance": "balanced",
+    "notes": "Launch a wholesale subscription line for offices and cafes in the second half of the year. We want to hire one more roaster without stretching cash before the holiday season."
+  },
+  "market": {
+    "outlook": "uncertain",
+    "inflationPct": 3.5,
+    "notes": "Green coffee prices have been volatile and shipping costs are rising. Two new online competitors entered our region last year, and paid ads are getting more expensive."
+  }
+}

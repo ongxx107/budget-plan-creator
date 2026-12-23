@@ -1,0 +1,331 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type Anthropic from '@anthropic-ai/sdk';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { SAMPLE_INPUT, type BudgetPlan } from '@budget-plan/shared';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ANTHROPIC_CLIENT } from '../src/advisor/advisor.service.js';
+import { AppModule } from '../src/app.module.js';
+import { APP_CONFIG, type AppConfig } from '../src/config.js';
+import { configureApp } from '../src/setup.js';
+import { SAMPLE_INSIGHTS, testConfig } from './fixtures.js';
+
+const FINAL_MESSAGE = {
+  model: 'claude-opus-5-5',
+  stop_reason: 'end_turn',
+  stop_details: null,
+  usage: { input_tokens: 4200, output_tokens: 900 },
+  parsed_output: SAMPLE_INSIGHTS,
+};
+
+/** Stands in for the Anthropic client; `finalMessage` decides what the "model" answers. */
+function fakeAnthropic() {
+  const finalMessage = vi.fn<() => Promise<object>>(() => Promise.resolve(FINAL_MESSAGE));
+  const stream = vi.fn<() => { finalMessage: typeof finalMessage }>(() => ({ finalMessage }));
+  const client = { beta: { messages: { stream } } };
+  return { client: client as unknown as Anthropic, finalMessage };
+}
+
+async function createApp(config: AppConfig, client: Anthropic | null) {
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(APP_CONFIG)
+    .useValue(config)
+    .overrideProvider(ANTHROPIC_CLIENT)
+    .useValue(client)
+    .compile();
+  const app = configureApp(
+    moduleRef.createNestApplication<NestExpressApplication>({ logger: false }),
+  );
+  await app.init();
+  return app;
+}
+
+const invalidInput = {
+  ...SAMPLE_INPUT,
+  financials: { ...SAMPLE_INPUT.financials, revenue: 0 },
+};
+
+describe('API', () => {
+  const anthropic = fakeAnthropic();
+  let app: NestExpressApplication;
+
+  beforeAll(async () => {
+    app = await createApp(testConfig(), anthropic.client);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  const http = () => request(app.getHttpServer());
+
+  describe('GET /api/health', () => {
+    it('answers ok', async () => {
+      await http().get('/api/health').expect(200, { status: 'ok' });
+    });
+  });
+
+  describe('GET /api/meta', () => {
+    it('says the AI advisor is available and which model writes', async () => {
+      await http().get('/api/meta').expect(200, { aiEnabled: true, aiModel: 'claude-opus-5-5' });
+    });
+  });
+
+  describe('POST /api/plans', () => {
+    it('computes a plan', async () => {
+      const response = await http().post('/api/plans').send(SAMPLE_INPUT).expect(200);
+      const plan = response.body as BudgetPlan;
+
+      expect(plan.business.name).toBe('Harbor Street Coffee Roasters');
+      expect(plan.allocation.projectedRevenue).toBe(1_161_120);
+      expect(plan.allocation.lines).toHaveLength(11);
+      expect(plan.scenarios).toHaveLength(4);
+    });
+
+    it('rejects invalid figures and names each field', async () => {
+      const response = await http().post('/api/plans').send(invalidInput).expect(400);
+
+      expect(response.body).toMatchObject({
+        statusCode: 400,
+        code: 'VALIDATION_ERROR',
+        issues: [{ path: 'financials.revenue', message: 'Enter your revenue' }],
+      });
+    });
+
+    it('rejects a body that is not a budget input', async () => {
+      const response = await http().post('/api/plans').send({ hello: 'world' }).expect(400);
+
+      expect(response.body.code).toBe('VALIDATION_ERROR');
+      expect(response.body.issues.length).toBeGreaterThan(0);
+    });
+
+    it('answers malformed JSON without leaking parser details', async () => {
+      const response = await http()
+        .post('/api/plans')
+        .set('Content-Type', 'application/json')
+        .send('{"business": ')
+        .expect(400);
+
+      expect(response.body).toEqual({
+        statusCode: 400,
+        code: 'BAD_REQUEST',
+        message: 'The request could not be understood.',
+      });
+    });
+  });
+
+  describe('POST /api/plans/insights', () => {
+    it('returns what the advisor wrote', async () => {
+      const response = await http().post('/api/plans/insights').send(SAMPLE_INPUT).expect(200);
+
+      expect(response.body.insights).toEqual(SAMPLE_INSIGHTS);
+      expect(response.body.model).toBe('claude-opus-5-5');
+    });
+
+    it('validates the input before spending a model call', async () => {
+      anthropic.finalMessage.mockClear();
+
+      await http().post('/api/plans/insights').send(invalidInput).expect(400);
+
+      expect(anthropic.finalMessage).not.toHaveBeenCalled();
+    });
+
+    it('answers 422 when the model declines', async () => {
+      anthropic.finalMessage.mockResolvedValueOnce({
+        ...FINAL_MESSAGE,
+        stop_reason: 'refusal',
+        parsed_output: null,
+      });
+
+      const response = await http().post('/api/plans/insights').send(SAMPLE_INPUT).expect(422);
+
+      expect(response.body).toEqual({
+        statusCode: 422,
+        code: 'AI_DECLINED',
+        message: 'The AI advisor declined to write insights for this plan.',
+      });
+    });
+
+    it('answers 500 without internals when something unexpected breaks', async () => {
+      anthropic.finalMessage.mockRejectedValueOnce(new TypeError('secret internal detail'));
+
+      const response = await http().post('/api/plans/insights').send(SAMPLE_INPUT).expect(500);
+
+      expect(response.body.code).toBe('INTERNAL_ERROR');
+      expect(JSON.stringify(response.body)).not.toContain('secret');
+    });
+  });
+
+  describe('POST /api/reports/:format', () => {
+    it('renders Markdown', async () => {
+      const response = await http()
+        .post('/api/reports/md')
+        .send({ input: SAMPLE_INPUT })
+        .expect(200)
+        .expect('Content-Type', 'text/markdown; charset=utf-8');
+
+      expect(response.headers['content-disposition']).toMatch(
+        /^attachment; filename="budget-plan-harbor-street-coffee-roasters-\d{4}-\d{2}-\d{2}\.md"$/,
+      );
+      expect(response.text).toContain('# Budget plan: Harbor Street Coffee Roasters');
+      expect(response.text).not.toContain('Advisor insights');
+    });
+
+    it('includes the advisor sections when insights are sent along', async () => {
+      const response = await http()
+        .post('/api/reports/md')
+        .send({ input: SAMPLE_INPUT, insights: SAMPLE_INSIGHTS })
+        .expect(200);
+
+      expect(response.text).toContain('## Advisor insights');
+      expect(response.text).toContain(SAMPLE_INSIGHTS.executiveSummary);
+    });
+
+    it('renders HTML', async () => {
+      const response = await http()
+        .post('/api/reports/html')
+        .send({ input: SAMPLE_INPUT })
+        .expect(200)
+        .expect('Content-Type', 'text/html; charset=utf-8');
+
+      expect(response.text).toMatch(/^<!doctype html>/);
+    });
+
+    it('renders a PDF', async () => {
+      const response = await http()
+        .post('/api/reports/pdf')
+        .send({ input: SAMPLE_INPUT })
+        .buffer(true)
+        .parse((res, done) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => done(null, Buffer.concat(chunks)));
+        })
+        .expect(200)
+        .expect('Content-Type', 'application/pdf');
+
+      const pdf = response.body as Buffer;
+      expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+      expect(Number(response.headers['content-length'])).toBe(pdf.length);
+    });
+
+    it('answers 404 for a format it does not have', async () => {
+      const response = await http()
+        .post('/api/reports/docx')
+        .send({ input: SAMPLE_INPUT })
+        .expect(404);
+
+      expect(response.body.code).toBe('UNKNOWN_FORMAT');
+    });
+
+    it('validates the input and the insights', async () => {
+      const badInput = await http()
+        .post('/api/reports/md')
+        .send({ input: invalidInput })
+        .expect(400);
+      const badInsights = await http()
+        .post('/api/reports/md')
+        .send({ input: SAMPLE_INPUT, insights: { executiveSummary: 42 } })
+        .expect(400);
+
+      expect(badInput.body.issues[0].path).toBe('input.financials.revenue');
+      expect(badInsights.body.issues[0].path).toMatch(/^insights\./);
+    });
+  });
+
+  describe('every response', () => {
+    it('carries a request id, and keeps a well-formed one from the caller', async () => {
+      const generated = await http().get('/api/health');
+      const echoed = await http().get('/api/health').set('X-Request-Id', 'trace-123');
+      const replaced = await http().get('/api/health').set('X-Request-Id', 'bad id\twith spaces');
+
+      expect(generated.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+      expect(echoed.headers['x-request-id']).toBe('trace-123');
+      expect(replaced.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('does not advertise the framework', async () => {
+      const response = await http().get('/api/health');
+
+      expect(response.headers['x-powered-by']).toBeUndefined();
+    });
+
+    it('answers unknown API routes in the common error shape', async () => {
+      const response = await http().get('/api/nope').expect(404);
+
+      expect(response.body).toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+    });
+  });
+});
+
+describe('samples/budget-input.json', () => {
+  it('is the sample business, so the README and CI examples stay true', async () => {
+    const file = join(import.meta.dirname, '..', '..', '..', 'samples', 'budget-input.json');
+
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(SAMPLE_INPUT);
+  });
+});
+
+describe('API without AI credentials', () => {
+  let app: NestExpressApplication;
+
+  beforeAll(async () => {
+    app = await createApp(testConfig({ enabled: false }), null);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('still computes plans and reports', async () => {
+    await request(app.getHttpServer()).post('/api/plans').send(SAMPLE_INPUT).expect(200);
+    await request(app.getHttpServer())
+      .post('/api/reports/md')
+      .send({ input: SAMPLE_INPUT })
+      .expect(200);
+  });
+
+  it('tells the web app that AI insights are off', async () => {
+    await request(app.getHttpServer())
+      .get('/api/meta')
+      .expect(200, { aiEnabled: false, aiModel: null });
+  });
+
+  it('answers 503 for insights', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/plans/insights')
+      .send(SAMPLE_INPUT)
+      .expect(503);
+
+    expect(response.body.code).toBe('AI_DISABLED');
+  });
+});
+
+describe('advisor rate limit', () => {
+  const anthropic = fakeAnthropic();
+  let app: NestExpressApplication;
+
+  beforeAll(async () => {
+    app = await createApp(testConfig({ requestsPerHour: 2 }), anthropic.client);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('stops a client after its hourly allowance and says when to retry', async () => {
+    const http = () => request(app.getHttpServer());
+    await http().post('/api/plans/insights').send(SAMPLE_INPUT).expect(200);
+    await http().post('/api/plans/insights').send(SAMPLE_INPUT).expect(200);
+
+    const limited = await http().post('/api/plans/insights').send(SAMPLE_INPUT).expect(429);
+
+    expect(limited.body.code).toBe('AI_RATE_LIMITED');
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    expect(anthropic.finalMessage).toHaveBeenCalledTimes(2);
+    // The plan itself is never rate limited.
+    await http().post('/api/plans').send(SAMPLE_INPUT).expect(200);
+  });
+});
