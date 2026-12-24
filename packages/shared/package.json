@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Schemas, types and labels shared by the API and the web app.",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

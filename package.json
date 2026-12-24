@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "AI-powered budget planning for small businesses: allocation, savings, cutbacks, risk and multi-format reports.",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/shared",

@@ -285,3 +285,7 @@ starts the app with `docker compose` and smoke-tests it, an account and a saved 
   it is a migration of its own. `npm audit` reports advisories in packages that only the Prisma
   command-line tool uses. That tool runs migrations and is not installed in the app's Docker
   image.
+
+## License
+
+[MIT](LICENSE).
