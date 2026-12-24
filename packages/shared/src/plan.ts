@@ -54,7 +54,10 @@ export interface FinancialSnapshot {
   marginPct: number;
   monthlyExpenses: number;
   cashReserves: number;
-  /** Months of next year's running costs (all costs except direct costs) the reserves would cover. */
+  /**
+   * Months of next year's running costs (all costs except direct costs) the reserves would
+   * cover. Equal to the emergency fund's target months when there are no running costs.
+   */
   cashCoverMonths: number;
   debtBalance: number;
   debtServicePctOfRevenue: number;

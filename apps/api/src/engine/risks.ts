@@ -181,7 +181,6 @@ export function buildScenarios(model: Model): Scenario[] {
 /** Pre-agreed steps for when revenue falls short, mildest first. */
 export function buildContingency(model: Model, currency: Currency): ContingencyTier[] {
   const monthlyPlanRevenue = model.projectedRevenue / 12;
-  const monthlyRunning = model.runningCosts / 12;
   const discretionaryTrim = Math.round(
     sum(
       model.categories
@@ -221,19 +220,33 @@ export function buildContingency(model: Model, currency: Currency): ContingencyT
     },
     {
       tier: 2,
-      trigger: `Revenue is 20% or more below plan for a quarter, or cash falls below ${months(halfTargetMonths)} of running costs (${money(monthlyRunning * halfTargetMonths, currency)}).`,
+      trigger: `Revenue is 20% or more below plan for a quarter${cashTrigger(model, halfTargetMonths, currency)}`,
       actions: tierTwoActions,
       amount: discretionaryTrim + pausedTransfers,
     },
     {
       tier: 3,
-      trigger: `Revenue is 30% or more below plan, or cash falls below 1 month of running costs (${money(monthlyRunning, currency)}).`,
+      trigger: `Revenue is 30% or more below plan${cashTrigger(model, 1, currency)}`,
       actions: [
-        `Draw on the emergency fund: ${money(model.cashReserves, currency)} covers ${months(model.cashReserves / monthlyRunning)} of running costs.`,
+        `Draw on the emergency fund: ${money(model.cashReserves, currency)} covers ${months(model.cashCoverMonths)} of running costs.`,
         'Renegotiate rent, supplier and loan terms.',
         'Reduce hours before reducing headcount.',
       ],
       amount: model.cashReserves,
     },
   ];
+}
+
+/**
+ * The cash half of a tier's trigger, which ends the sentence the revenue half began. Cash can
+ * only fall below a level it stands at or above today. A business that starts under the level
+ * would otherwise meet the trigger on day one, so its tier reacts to revenue alone and says so.
+ */
+function cashTrigger(model: Model, coverMonths: number, currency: Currency): string {
+  const level = Math.round((model.runningCosts / 12) * coverMonths);
+  if (level === 0) return '.';
+  const cover = `${months(coverMonths)} of running costs (${money(level, currency)})`;
+  return model.cashReserves >= level
+    ? `, or cash falls below ${cover}.`
+    : `. Cash is already below ${cover}, so only a fall in revenue triggers this tier.`;
 }

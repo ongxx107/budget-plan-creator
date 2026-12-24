@@ -6,6 +6,12 @@ export type AiEffort = (typeof AI_EFFORTS)[number];
 export interface AppConfig {
   port: number;
   logFormat: 'json' | 'text';
+  /**
+   * How many reverse proxies sit between the clients and this server. Their X-Forwarded-*
+   * headers are believed; with 0 nobody's are, so a client cannot choose the address the
+   * rate limits count it under.
+   */
+  trustedProxies: number;
   ai: {
     /** Whether the advisor endpoint calls Claude. Off means the app is rule-based only. */
     enabled: boolean;
@@ -37,6 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     port: readPositiveInt(env, 'PORT', 3000),
     logFormat: readLogFormat(env),
+    trustedProxies: readTrustedProxies(env),
     ai: {
       enabled: readAiEnabled(env),
       model: env.ANTHROPIC_MODEL || 'claude-opus-5-5',
@@ -59,6 +66,16 @@ function readPositiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number)
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
     throw new Error(`${name} must be a positive integer, got "${raw}"`);
+  }
+  return value;
+}
+
+function readTrustedProxies(env: NodeJS.ProcessEnv): number {
+  const raw = env.TRUSTED_PROXIES;
+  if (raw === undefined || raw === '') return 0;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`TRUSTED_PROXIES must be a whole number, 0 or more, got "${raw}"`);
   }
   return value;
 }

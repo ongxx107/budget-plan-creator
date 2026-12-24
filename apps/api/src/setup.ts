@@ -1,13 +1,19 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { requestLogging } from './common/request-logging.middleware.js';
+import type { AppConfig } from './config.js';
 
 /** Shared by main.ts and the e2e tests, so tests run against the same app setup as production. */
-export function configureApp(app: NestExpressApplication): NestExpressApplication {
+export function configureApp(
+  app: NestExpressApplication,
+  config: Pick<AppConfig, 'trustedProxies'>,
+): NestExpressApplication {
   app.disable('x-powered-by');
-  // One proxy hop (a load balancer or the platform's router) may set X-Forwarded-For;
-  // the advisor rate limit keys on the client address.
-  app.set('trust proxy', 1);
+  // Whose X-Forwarded-For and X-Forwarded-Proto to believe: the rate limits count per client
+  // address, and the session cookie is Secure when the request came over HTTPS. Without a
+  // proxy in front (0, the default) the headers come from the client itself, which could
+  // otherwise name a new address with every request and never reach a limit.
+  app.set('trust proxy', config.trustedProxies);
   app.use(requestLogging);
   app.use('/api', neverCached);
   app.setGlobalPrefix('api');

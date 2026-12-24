@@ -2,6 +2,7 @@ import {
   PRIMARY_GOALS,
   RISK_TOLERANCES,
   SAMPLE_INPUT,
+  validateBudgetInput,
   type BudgetInput,
   type BudgetPlan,
   type ExpenseCategory,
@@ -344,6 +345,59 @@ describe('risk view', () => {
     for (const tier of plan.contingency) expect(tier.actions.length).toBeGreaterThan(0);
   });
 
+  describe('contingency triggers', () => {
+    const triggersWith = (cashReserves: number) =>
+      buildPlan(inputWith({ financials: { cashReserves } })).contingency.map(
+        (tier) => tier.trigger,
+      );
+    /** The cash level a trigger names: 139193 for "($139,193)". */
+    const levelIn = (trigger: string) =>
+      Number(/\(\$([\d,]+)\)/.exec(trigger)![1].replaceAll(',', ''));
+
+    it('names falling cash as a trigger while reserves stand above the level', () => {
+      const [, tierTwo, tierThree] = triggersWith(1_000_000);
+
+      expect(tierTwo).toMatch(
+        /^Revenue is 20% or more below plan for a quarter, or cash falls below 3 months of running costs \(\$[\d,]+\)\.$/,
+      );
+      expect(tierThree).toMatch(
+        /^Revenue is 30% or more below plan, or cash falls below 1 month of running costs \(\$[\d,]+\)\.$/,
+      );
+      expect(levelIn(tierTwo)).toBeGreaterThan(levelIn(tierThree));
+    });
+
+    it('never names a cash trigger the business already meets on day one', () => {
+      // The sample business holds less than 3 months of running costs and more than 1.
+      const [, tierTwo, tierThree] = plan.contingency.map((tier) => tier.trigger);
+
+      expect(tierTwo).toMatch(
+        /^Revenue is 20% or more below plan for a quarter\. Cash is already below 3 months of running costs \(\$[\d,]+\), so only a fall in revenue triggers this tier\.$/,
+      );
+      expect(tierThree).toContain(', or cash falls below 1 month of running costs');
+
+      const [, thinTwo, thinThree] = triggersWith(10_000);
+      expect(thinTwo).toContain('Cash is already below 3 months of running costs');
+      expect(thinThree).toMatch(
+        /^Revenue is 30% or more below plan\. Cash is already below 1 month of running costs \(\$[\d,]+\), so only a fall in revenue triggers this tier\.$/,
+      );
+    });
+
+    it('draws the line at the level it prints', () => {
+      const [, tierTwo, tierThree] = triggersWith(1_000_000);
+
+      for (const [index, trigger] of [
+        [1, tierTwo],
+        [2, tierThree],
+      ] as const) {
+        const level = levelIn(trigger);
+        // Cash exactly at the level has not fallen below it yet; one unit less has.
+        expect(triggersWith(level)[index]).toBe(trigger);
+        expect(triggersWith(level - 1)[index]).toContain('Cash is already below');
+        expect(triggersWith(level - 1)[index]).not.toContain('cash falls below');
+      }
+    });
+  });
+
   it('flags an aggressive growth assumption', () => {
     const optimistic = buildPlan(inputWith({ financials: { expectedGrowthPct: 60 } }));
 
@@ -357,5 +411,101 @@ describe('risk view', () => {
       'quarterly',
       'annually',
     ]);
+  });
+});
+
+describe('figures too small to plan with', () => {
+  /** A business with next to nothing in its books. */
+  const tiny = (financials: Partial<BudgetInput['financials']>) =>
+    inputWith({
+      financials: {
+        period: 'annual',
+        revenue: 1,
+        expenses: { ...NO_EXPENSES, payroll: 1 },
+        cashReserves: 0,
+        debtBalance: 0,
+        expectedGrowthPct: 0,
+        ...financials,
+      },
+    });
+
+  const issuesFor = (input: BudgetInput) => {
+    const result = validateBudgetInput(input);
+    return result.ok ? [] : result.issues;
+  };
+
+  /** Every number and every piece of text anywhere in a plan. */
+  const leavesOf = (value: unknown): (number | string)[] => {
+    if (typeof value === 'number' || typeof value === 'string') return [value];
+    if (typeof value === 'object' && value !== null) return Object.values(value).flatMap(leavesOf);
+    return [];
+  };
+
+  it('rejects revenue that rounds to zero', () => {
+    expect(issuesFor(tiny({ revenue: 0.4 }))).toEqual([
+      { path: 'financials.revenue', message: 'Enter a revenue of 1 or more' },
+    ]);
+    // The fall is not reported on top: the revenue is what needs correcting.
+    expect(issuesFor(tiny({ revenue: 0.4, expectedGrowthPct: -90 }))).toHaveLength(1);
+  });
+
+  it('rejects expenses that all round to zero', () => {
+    expect(issuesFor(tiny({ expenses: { ...NO_EXPENSES, payroll: 0.4, rent: 0.2 } }))).toEqual([
+      { path: 'financials.expenses', message: 'Enter at least one expense of 1 or more' },
+    ]);
+    expect(issuesFor(tiny({ expenses: { ...NO_EXPENSES, payroll: 0.4, rent: 1 } }))).toEqual([]);
+  });
+
+  it('rejects a fall that leaves no revenue next year', () => {
+    const tooSteep = {
+      path: 'financials.expectedGrowthPct',
+      message: "Next year's revenue would round to zero. Enter a smaller fall.",
+    };
+
+    // 4 a year falling by 90% is 0.4: nothing, in whole units.
+    expect(issuesFor(tiny({ revenue: 4, expectedGrowthPct: -90 }))).toEqual([tooSteep]);
+    // A tenth of 5 comes out just under a half in floating point, and rounds down too.
+    expect(issuesFor(tiny({ revenue: 5, expectedGrowthPct: -90 }))).toEqual([tooSteep]);
+    expect(issuesFor(tiny({ revenue: 10, expectedGrowthPct: -90 }))).toEqual([]);
+  });
+
+  it.each([
+    { name: 'a single unit of revenue and of cost', financials: {} },
+    {
+      name: 'revenue that falls to a single unit',
+      financials: { revenue: 10, expectedGrowthPct: -90 },
+    },
+    {
+      name: 'costs that the cutbacks reduce to nothing',
+      financials: { expenses: { ...NO_EXPENSES, marketing: 1, other: 1 }, cashReserves: 5 },
+    },
+    {
+      name: 'direct costs only, entered per month',
+      financials: { period: 'monthly' as const, expenses: { ...NO_EXPENSES, cogs: 1 } },
+    },
+    { name: 'debt larger than a year of revenue', financials: { revenue: 2, debtBalance: 50 } },
+  ])('plans $name with real numbers throughout', ({ financials }) => {
+    const input = tiny(financials);
+    expect(issuesFor(input)).toEqual([]);
+
+    const plan = buildPlan(input);
+
+    expectBooksToBalance(plan);
+    expect(
+      leavesOf(plan).filter((leaf) =>
+        typeof leaf === 'number' ? !Number.isFinite(leaf) : /NaN|Infinity|∞/.test(leaf),
+      ),
+    ).toEqual([]);
+  });
+
+  it('counts a business left with no running costs as holding its full reserve target', () => {
+    const plan = buildPlan(
+      tiny({ expenses: { ...NO_EXPENSES, marketing: 1, other: 1 }, cashReserves: 5 }),
+    );
+
+    expect(plan.allocation.totals.proposed).toBe(0);
+    expect(plan.snapshot.cashCoverMonths).toBe(plan.emergencyFund.targetMonths);
+    expect(plan.risks.map((risk) => risk.id)).not.toContain('low_liquidity');
+    expect(plan.contingency[2].trigger).toBe('Revenue is 30% or more below plan.');
   });
 });

@@ -6,6 +6,7 @@ describe('loadConfig', () => {
     expect(loadConfig({})).toEqual({
       port: 3000,
       logFormat: 'text',
+      trustedProxies: 0,
       ai: {
         enabled: false,
         model: 'claude-opus-5-5',
@@ -32,6 +33,12 @@ describe('loadConfig', () => {
 
     expect(load).toThrow('DATABASE_URL must start with postgresql://');
     expect(load).not.toThrow(/secret/);
+  });
+
+  it('believes forwarded headers only from the proxies it is told about', () => {
+    expect(loadConfig({ TRUSTED_PROXIES: '1' }).trustedProxies).toBe(1);
+    expect(loadConfig({ TRUSTED_PROXIES: '0' }).trustedProxies).toBe(0);
+    expect(loadConfig({ TRUSTED_PROXIES: '' }).trustedProxies).toBe(0);
   });
 
   it('logs JSON in production', () => {
@@ -78,6 +85,8 @@ describe('loadConfig', () => {
     [{ LOG_FORMAT: 'xml' }, 'LOG_FORMAT must be "json" or "text"'],
     [{ AI_ENABLED: 'yes' }, 'AI_ENABLED must be "true" or "false"'],
     [{ AI_EFFORT: 'extreme' }, 'AI_EFFORT must be one of'],
+    [{ TRUSTED_PROXIES: '-1' }, 'TRUSTED_PROXIES must be a whole number, 0 or more'],
+    [{ TRUSTED_PROXIES: 'true' }, 'TRUSTED_PROXIES must be a whole number, 0 or more'],
   ])('fails fast on %o', (env, message) => {
     expect(() => loadConfig(env)).toThrow(message);
   });

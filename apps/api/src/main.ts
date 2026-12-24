@@ -20,7 +20,7 @@ const app = await NestFactory.create<NestExpressApplication>(AppModule, {
   // JSON lines in production (for log aggregators), readable output locally.
   logger: new ConsoleLogger({ json: config.logFormat === 'json' }),
 });
-configureApp(app);
+configureApp(app, config);
 
 await app.listen(config.port);
 

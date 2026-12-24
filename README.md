@@ -120,11 +120,25 @@ Every variable is optional. Set them in the environment or in `.env` at the repo
 | `DATABASE_URL`            | none                 | A `postgresql://` connection string. Turns on accounts and saved plans.                                |
 | `TEST_DATABASE_URL`       | none                 | A separate database for the tests that need one. Its name must end in `_test`.                         |
 | `LOGIN_ATTEMPTS_PER_HOUR` | `30`                 | Sign-in and sign-up attempts one client address may make per hour.                                     |
+| `TRUSTED_PROXIES`         | `0`                  | How many reverse proxies sit in front of the server. See below.                                        |
 | `PORT`                    | `3000`               | Port the server listens on.                                                                            |
 | `LOG_FORMAT`              | `json` in production | `json` or `text`.                                                                                      |
 
 `docker compose` also reads `DB_PASSWORD` (default `budget`) and `DB_PORT` (default `5440`, the
 port the database is published on for development).
+
+### Behind a reverse proxy
+
+Set `TRUSTED_PROXIES` to the number of proxies between the visitors and the server: `1` behind
+a single nginx, Caddy or load balancer. The server then reads the visitor's address and
+whether they came over HTTPS from the `X-Forwarded-For` and `X-Forwarded-Proto` headers the
+proxy sets. The rate limits count per address, and the session cookie is `Secure` only over
+HTTPS, so both depend on this.
+
+Leave it at `0` when visitors connect to the server directly. Those headers then come from the
+visitor, who could send a new address with every request to get around the rate limits, so
+they are ignored. Behind a proxy with the setting left at `0`, all visitors count as one
+address and share one rate limit, and the session cookie is not marked `Secure`.
 
 ## Accounts and saved plans
 
@@ -257,7 +271,8 @@ starts the app with `docker compose` and smoke-tests it, an account and a saved 
 - **Saved figures are stored as plain data** in Postgres. Protect the database and its backups
   as you would the business's books.
 - **Rate limits are kept in memory**, per server process, for the advisor and for sign-in
-  attempts. They reset on restart and are not shared between several instances.
+  attempts. They reset on restart and are not shared between several instances. They count
+  per client address, which behind a reverse proxy is right only when `TRUSTED_PROXIES` is set.
 - **The advisor can slip on arithmetic.** It is told to cite the plan's figures, but a sum it
   works out itself can be wrong. The tables and figures of the plan are computed and are the
   ones to trust.

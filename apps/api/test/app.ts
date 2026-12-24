@@ -34,6 +34,7 @@ export async function createApp(config: AppConfig, client: Anthropic | null) {
     .compile();
   const app = configureApp(
     moduleRef.createNestApplication<NestExpressApplication>({ logger: false }),
+    config,
   );
   await app.init();
   return app;

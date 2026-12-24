@@ -63,6 +63,31 @@ describe('API', () => {
       });
     });
 
+    it('rejects figures that would round to nothing rather than computing with them', async () => {
+      const response = await http()
+        .post('/api/plans')
+        .send({
+          ...SAMPLE_INPUT,
+          financials: {
+            ...SAMPLE_INPUT.financials,
+            period: 'annual',
+            revenue: 4,
+            expectedGrowthPct: -90,
+          },
+        })
+        .expect(400);
+
+      expect(response.body).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        issues: [
+          {
+            path: 'financials.expectedGrowthPct',
+            message: "Next year's revenue would round to zero. Enter a smaller fall.",
+          },
+        ],
+      });
+    });
+
     it('rejects a body that is not a budget input', async () => {
       const response = await http().post('/api/plans').send({ hello: 'world' }).expect(400);
 
@@ -304,6 +329,49 @@ describe('advisor rate limit', () => {
     expect(anthropic.finalMessage).toHaveBeenCalledTimes(2);
     // The plan itself is never rate limited.
     await http().post('/api/plans').send(SAMPLE_INPUT).expect(200);
+  });
+});
+
+describe('the address a client is counted under', () => {
+  /** The status of an advisor request that claims to come from the given address. */
+  const insightsFrom = async (app: NestExpressApplication, forwardedFor: string) => {
+    const response = await request(app.getHttpServer())
+      .post('/api/plans/insights')
+      .set('X-Forwarded-For', forwardedFor)
+      .send(SAMPLE_INPUT);
+    return response.status;
+  };
+
+  it('is not one the client names itself when no proxy is in front', async () => {
+    const app = await createApp(testConfig({ requestsPerHour: 2 }), fakeAnthropic().client);
+    try {
+      expect(await insightsFrom(app, '203.0.113.1')).toBe(200);
+      expect(await insightsFrom(app, '203.0.113.2')).toBe(200);
+
+      // A third address is still the same client: the header is its own.
+      expect(await insightsFrom(app, '203.0.113.3')).toBe(429);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('is the one the proxy reports when the server is told there is a proxy', async () => {
+    const app = await createApp(
+      { ...testConfig({ requestsPerHour: 2 }), trustedProxies: 1 },
+      fakeAnthropic().client,
+    );
+    try {
+      expect(await insightsFrom(app, '203.0.113.1')).toBe(200);
+      expect(await insightsFrom(app, '203.0.113.1')).toBe(200);
+      expect(await insightsFrom(app, '203.0.113.1')).toBe(429);
+
+      // Another client behind the same proxy has its own allowance.
+      expect(await insightsFrom(app, '203.0.113.2')).toBe(200);
+      // The proxy appends the address it saw, so one a client puts in front changes nothing.
+      expect(await insightsFrom(app, '198.51.100.7, 203.0.113.1')).toBe(429);
+    } finally {
+      await app.close();
+    }
   });
 });
 

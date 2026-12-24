@@ -90,6 +90,46 @@ describe('validateForm', () => {
       },
     });
   });
+
+  it('asks for amounts of 1 or more where smaller ones would round to nothing', () => {
+    const result = validateForm({
+      ...SAMPLE_VALUES,
+      financials: {
+        ...SAMPLE_VALUES.financials,
+        revenue: '0.4',
+        expenses: { ...EMPTY_VALUES.financials.expenses, payroll: '.5', rent: '0.25' },
+      },
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      errors: {
+        'financials.revenue': 'Enter a revenue of 1 or more',
+        'financials.expenses': 'Enter at least one expense of 1 or more',
+      },
+    });
+  });
+
+  it('points at the expected change when it would leave no revenue next year', () => {
+    const financials = {
+      ...SAMPLE_VALUES.financials,
+      period: 'annual' as const,
+      revenue: '4',
+      expectedGrowthPct: '-90',
+    };
+
+    expect(validateForm({ ...SAMPLE_VALUES, financials })).toEqual({
+      ok: false,
+      errors: {
+        'financials.expectedGrowthPct':
+          "Next year's revenue would round to zero. Enter a smaller fall.",
+      },
+    });
+    // The same figures per month are 48 a year, which leaves 5.
+    expect(
+      validateForm({ ...SAMPLE_VALUES, financials: { ...financials, period: 'monthly' } }).ok,
+    ).toBe(true);
+  });
 });
 
 describe('summarize', () => {

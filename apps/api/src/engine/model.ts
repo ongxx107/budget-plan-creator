@@ -1,5 +1,7 @@
 import {
+  annualRevenue,
   EXPENSE_CATEGORIES,
+  projectedAnnualRevenue,
   type BudgetInput,
   type ExpenseCategory,
   type PrimaryGoal,
@@ -97,6 +99,11 @@ export interface Model {
    * Reserves and cash cover are measured against these.
    */
   runningCosts: number;
+  /**
+   * Months of running costs the reserves cover today. With no running costs there is nothing
+   * to cover, and the business counts as holding its full target.
+   */
+  cashCoverMonths: number;
   /** projectedRevenue - coreCosts. Negative when the plan cannot break even. */
   surplus: number;
 
@@ -117,10 +124,10 @@ export function buildModel(input: BudgetInput): Model {
   const { financials, business, goals, market } = input;
   const perYear = financials.period === 'monthly' ? 12 : 1;
 
-  const revenue = Math.round(financials.revenue * perYear);
+  const revenue = annualRevenue(financials);
   const growth = financials.expectedGrowthPct / 100;
   const inflation = market.inflationPct / 100;
-  const projectedRevenue = Math.round(revenue * (1 + growth));
+  const projectedRevenue = projectedAnnualRevenue(financials);
   const targetMarginPct = TARGET_MARGIN_PCT[business.industry];
 
   // 1. Baseline: what each category costs next year if no decision is taken.
@@ -194,6 +201,8 @@ export function buildModel(input: BudgetInput): Model {
   const cashReserves = Math.round(financials.cashReserves);
   const debtBalance = Math.round(financials.debtBalance);
   const emergencyGap = Math.max(0, emergencyTarget - cashReserves);
+  // Whole-unit rounding and cutbacks can leave a very small business with no running costs.
+  const cashCoverMonths = runningCosts > 0 ? cashReserves / (runningCosts / 12) : emergency.months;
 
   // 4. Split the surplus between reserves, debt, growth and retained profit.
   let emergencyContribution = 0;
@@ -202,7 +211,6 @@ export function buildModel(input: BudgetInput): Model {
   const investments = new Map<ExpenseCategory, number>();
 
   if (surplus > 0) {
-    const cashCoverMonths = cashReserves / (runningCosts / 12);
     const shares = surplusShares(input, { debtBalance, cashCoverMonths });
     emergencyContribution = Math.min(emergencyGap, Math.floor(surplus * shares.reserve));
     debtPaydown = Math.min(debtBalance, Math.floor(surplus * shares.debt));
@@ -251,6 +259,7 @@ export function buildModel(input: BudgetInput): Model {
     categories,
     coreCosts,
     runningCosts,
+    cashCoverMonths,
     surplus,
     emergencyTargetMonths: emergency.months,
     emergencyTargetReasons: emergency.reasons,

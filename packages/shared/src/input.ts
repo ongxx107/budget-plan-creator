@@ -157,6 +157,29 @@ const notes = z
   .trim()
   .max(MAX_NOTES_LENGTH, `Keep this under ${MAX_NOTES_LENGTH} characters`);
 
+// The plan is computed in whole currency units per year. The two functions below are that
+// rounding for revenue, shared so that the validation and the engine cannot disagree about
+// which figures round to nothing. A plan cannot be built on revenue of zero.
+
+interface RevenueFigures {
+  period: AmountPeriod;
+  revenue: number;
+  expectedGrowthPct: number;
+}
+
+/** Last year's revenue, per year, in whole units. */
+export function annualRevenue({
+  period,
+  revenue,
+}: Omit<RevenueFigures, 'expectedGrowthPct'>): number {
+  return Math.round(revenue * (period === 'monthly' ? 12 : 1));
+}
+
+/** Next year's revenue after the expected change, in whole units. */
+export function projectedAnnualRevenue(figures: RevenueFigures): number {
+  return Math.round(annualRevenue(figures) * (1 + figures.expectedGrowthPct / 100));
+}
+
 export const BudgetInputSchema = z.object({
   business: z.object({
     name: z
@@ -173,38 +196,57 @@ export const BudgetInputSchema = z.object({
       .max(100_000, 'That is too many employees for this tool'),
     currency: z.enum(CURRENCIES, 'Choose a currency'),
   }),
-  financials: z.object({
-    /** Whether revenue and expenses below are per month or per year. */
-    period: z.enum(AMOUNT_PERIODS),
-    revenue: amount.gt(0, 'Enter your revenue'),
-    expenses: z
-      .object({
-        payroll: amount,
-        cogs: amount,
-        rent: amount,
-        marketing: amount,
-        technology: amount,
-        operations: amount,
-        professional_fees: amount,
-        insurance: amount,
-        debt_service: amount,
-        rnd: amount,
-        other: amount,
-      })
-      .refine((expenses) => Object.values(expenses).some((value) => value > 0), {
-        message: 'Enter at least one expense',
+  financials: z
+    .object({
+      /** Whether revenue and expenses below are per month or per year. */
+      period: z.enum(AMOUNT_PERIODS),
+      // Amounts under 1 would round to nothing, so revenue and one expense must reach 1.
+      revenue: amount.min(1, {
+        error: (issue) =>
+          issue.input === 0 ? 'Enter your revenue' : 'Enter a revenue of 1 or more',
       }),
-    /** Cash the business could use in an emergency, today. */
-    cashReserves: amount,
-    /** Outstanding loans and credit lines, today. */
-    debtBalance: amount,
-    /** Expected revenue change over the next 12 months, in percent. */
-    expectedGrowthPct: z
-      .number('Enter a number')
-      .min(-90, 'Must be -90% or more')
-      .max(500, 'Must be 500% or less'),
-    revenueStability: z.enum(REVENUE_STABILITIES),
-  }),
+      expenses: z
+        .object({
+          payroll: amount,
+          cogs: amount,
+          rent: amount,
+          marketing: amount,
+          technology: amount,
+          operations: amount,
+          professional_fees: amount,
+          insurance: amount,
+          debt_service: amount,
+          rnd: amount,
+          other: amount,
+        })
+        .refine((expenses) => Object.values(expenses).some((value) => value >= 1), {
+          error: (issue) =>
+            Object.values(issue.input as Record<string, number>).some((value) => value > 0)
+              ? 'Enter at least one expense of 1 or more'
+              : 'Enter at least one expense',
+        }),
+      /** Cash the business could use in an emergency, today. */
+      cashReserves: amount,
+      /** Outstanding loans and credit lines, today. */
+      debtBalance: amount,
+      /** Expected revenue change over the next 12 months, in percent. */
+      expectedGrowthPct: z
+        .number('Enter a number')
+        .min(-90, 'Must be -90% or more')
+        .max(500, 'Must be 500% or less'),
+      revenueStability: z.enum(REVENUE_STABILITIES),
+    })
+    .refine(
+      // Only for figures that are valid on their own, so no field is reported twice.
+      (financials) =>
+        financials.revenue < 1 ||
+        financials.expectedGrowthPct < -90 ||
+        projectedAnnualRevenue(financials) >= 1,
+      {
+        path: ['expectedGrowthPct'],
+        message: "Next year's revenue would round to zero. Enter a smaller fall.",
+      },
+    ),
   goals: z.object({
     primaryGoal: z.enum(PRIMARY_GOALS),
     riskTolerance: z.enum(RISK_TOLERANCES),

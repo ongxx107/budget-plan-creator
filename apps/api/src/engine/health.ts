@@ -19,7 +19,7 @@ export function buildSnapshot(model: Model): FinancialSnapshot {
     marginPct: round1((netProfit / model.revenue) * 100),
     monthlyExpenses,
     cashReserves: model.cashReserves,
-    cashCoverMonths: round1(model.cashReserves / (model.runningCosts / 12)),
+    cashCoverMonths: round1(model.cashCoverMonths),
     debtBalance: model.debtBalance,
     debtServicePctOfRevenue: round1((debtPayments / model.revenue) * 100),
   };

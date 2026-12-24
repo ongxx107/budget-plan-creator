@@ -6,6 +6,7 @@ export function testConfig(ai: Partial<AppConfig['ai']> = {}): AppConfig {
   return {
     port: 0,
     logFormat: 'text',
+    trustedProxies: 0,
     ai: {
       enabled: true,
       model: 'claude-opus-5-5',

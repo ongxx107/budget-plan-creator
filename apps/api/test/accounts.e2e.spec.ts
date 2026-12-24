@@ -121,13 +121,32 @@ describe.skipIf(!databaseUrl)('accounts and saved plans', () => {
     });
 
     it('marks the cookie Secure when the request came over HTTPS', async () => {
+      // HTTPS ends at a proxy, which says so in a header the server is told to believe.
+      const behindProxy = await createApp(
+        { ...testConfig(), database: { url: databaseUrl }, trustedProxies: 1 },
+        null,
+      );
+      try {
+        const response = await request(behindProxy.getHttpServer())
+          .post('/api/auth/register')
+          .set('X-Forwarded-Proto', 'https')
+          .send(ANA)
+          .expect(201);
+
+        expect(sessionCookie(response)).toContain('Secure');
+      } finally {
+        await behindProxy.close();
+      }
+    });
+
+    it('does not believe a client that claims HTTPS when no proxy is in front', async () => {
       const response = await browser()
         .post('/api/auth/register')
         .set('X-Forwarded-Proto', 'https')
         .send(ANA)
         .expect(201);
 
-      expect(sessionCookie(response)).toContain('Secure');
+      expect(sessionCookie(response)).not.toContain('Secure');
     });
 
     it('stores a hash of the password and of the session token, never the values', async () => {
