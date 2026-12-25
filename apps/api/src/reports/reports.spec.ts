@@ -1,4 +1,5 @@
-import { SAMPLE_INPUT, type BudgetInput } from '@budget-plan/shared';
+import { inflateSync } from 'node:zlib';
+import { MAX_AMOUNT, SAMPLE_INPUT, type BudgetInput } from '@budget-plan/shared';
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_INSIGHTS } from '../../test/fixtures.js';
 import { buildPlan } from '../engine/engine.js';
@@ -16,6 +17,49 @@ const headings = (blocks: Block[]) =>
 
 function named(name: string): BudgetInput {
   return { ...SAMPLE_INPUT, business: { ...SAMPLE_INPUT.business, name } };
+}
+
+/** The sample business with the largest amounts the form accepts. */
+function largest(): BudgetInput {
+  const expenses = { ...SAMPLE_INPUT.financials.expenses };
+  for (const category of Object.keys(expenses) as (keyof typeof expenses)[]) {
+    expenses[category] = MAX_AMOUNT / 20;
+  }
+  return {
+    ...SAMPLE_INPUT,
+    financials: {
+      ...SAMPLE_INPUT.financials,
+      revenue: MAX_AMOUNT,
+      cashReserves: MAX_AMOUNT,
+      debtBalance: MAX_AMOUNT,
+      expenses,
+    },
+  };
+}
+
+const WINDOWS_1252 = new TextDecoder('windows-1252');
+
+/**
+ * The lines of text on each page, read back from the PDF: PDFKit writes one compressed
+ * content stream per page, and each line of text as one `[<hex> ...] TJ` operator. The last
+ * two lines of a page are its footer.
+ */
+function pdfPages(pdf: Buffer): string[][] {
+  const raw = pdf.toString('latin1');
+  const pages: string[][] = [];
+  for (const marker of raw.matchAll(/(?<!end)stream\r?\n/g)) {
+    const start = marker.index + marker[0].length;
+    const content = inflateSync(pdf.subarray(start, raw.indexOf('endstream', start)));
+    const lines = content.toString('latin1').matchAll(/\[([^\]]*)\]\s*TJ/g);
+    pages.push(
+      [...lines].map(([, line]) =>
+        [...line.matchAll(/<([0-9a-f]*)>/gi)]
+          .map(([, hex]) => WINDOWS_1252.decode(Buffer.from(hex, 'hex')))
+          .join(''),
+      ),
+    );
+  }
+  return pages;
 }
 
 describe('buildReportDocument', () => {
@@ -129,6 +173,58 @@ describe('renderPdf', () => {
     const plan = buildPlan(named('Кофе 珈琲 ☕ Roasters'));
 
     await expect(renderPdf(buildReportDocument(plan, null, DATE))).resolves.toBeInstanceOf(Buffer);
+  });
+
+  it('keeps the closing note on the page of its section', async () => {
+    const document = buildReportDocument(buildPlan(SAMPLE_INPUT), null, DATE);
+    const pages = pdfPages(await renderPdf(document));
+    const last = pages.find((lines) =>
+      lines.some((line) => line.startsWith('Every figure in this report')),
+    );
+
+    expect(last).toContain('Assumptions and method');
+  });
+
+  it('never leaves a heading at the bottom of a page', async () => {
+    const inputs: BudgetInput[] = [
+      SAMPLE_INPUT,
+      largest(),
+      { ...SAMPLE_INPUT, goals: { ...SAMPLE_INPUT.goals, primaryGoal: 'expand_market' } },
+      named('W'.repeat(80)),
+    ];
+
+    for (const input of inputs) {
+      const document = buildReportDocument(buildPlan(input), null, DATE);
+      const titles = document.blocks.flatMap((block) =>
+        block.type === 'heading' ? [block.text] : [],
+      );
+      const endings = pdfPages(await renderPdf(document)).map((lines) => lines.at(-3));
+
+      expect(endings.filter((line) => line && titles.includes(line))).toEqual([]);
+    }
+  });
+
+  it('prints a figure in one piece, however long', async () => {
+    const swiss = largest();
+    swiss.business = { ...swiss.business, currency: 'CHF' };
+    swiss.financials.expectedGrowthPct = 500;
+
+    for (const input of [largest(), swiss]) {
+      const document = buildReportDocument(buildPlan(input), null, DATE);
+      const lines = new Set(pdfPages(await renderPdf(document)).flat());
+      const figures = document.blocks.flatMap((block) => {
+        if (block.type === 'stats') return block.items.map((item) => item.value);
+        if (block.type !== 'table') return [];
+        return [...block.rows, ...(block.footer ? [block.footer] : [])].flatMap((cells) =>
+          cells.filter((_, i) => block.columns[i].align === 'right'),
+        );
+      });
+      // Text such as "Grow revenue" may wrap between its words; "$1,200" and "12.5%" may not.
+      const whole = figures.filter((figure) => /\d/.test(figure) && !figure.includes(' '));
+
+      expect(whole.length).toBeGreaterThan(50);
+      expect(whole.filter((figure) => !lines.has(pdfSafe(figure)))).toEqual([]);
+    }
   });
 });
 

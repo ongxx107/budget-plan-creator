@@ -1,8 +1,10 @@
 import PdfKit from 'pdfkit';
-import { pct, sum } from '../common/format.js';
+import { clamp, pct, sum } from '../common/format.js';
 import type { Block, Card, Column, ReportDocument, SplitPart, Stat } from './document.js';
 
 type Doc = InstanceType<typeof PdfKit>;
+type Heading = Extract<Block, { type: 'heading' }>;
+type RowKind = 'header' | 'body' | 'footer';
 
 const REGULAR = 'Helvetica';
 const BOLD = 'Helvetica-Bold';
@@ -23,6 +25,18 @@ const SPLIT_COLORS = [
   { fill: '#f2a600', ink: '#0b0b0b' },
   { fill: '#ee7fac', ink: '#ffffff' },
 ];
+
+// Measures that both drawing a block and working out the room it needs rely on.
+const LIST_INDENT = 12;
+const TABLE_GUTTER = 12;
+const STAT_GAP = 8;
+const STAT_PAD = 9;
+const SPLIT_BAR = 16;
+const SPLIT_LEGEND_ROW = 14;
+const METER_HEIGHT = 46;
+const CARD_PAD = 9;
+/** How far type may shrink to keep a long figure in one piece. */
+const MIN_SCALE = 0.7;
 
 /** Renders the report as an A4 PDF. PDFKit is plain JavaScript, so no browser is needed in the image. */
 export function renderPdf(document: ReportDocument): Promise<Buffer> {
@@ -64,18 +78,17 @@ class PdfWriter {
     this.hairline(RULE);
     doc.y += 4;
 
-    let first = true;
-    for (const block of document.blocks) {
-      this.block(block, first);
-      first = false;
-    }
+    document.blocks.forEach((block, i) => {
+      this.block(block, document.blocks.slice(i + 1), i === 0);
+    });
     this.footers(document.title);
   }
 
-  private block(block: Block, first: boolean): void {
+  /** `rest` is what follows the block: a heading looks ahead, so it is not left behind. */
+  private block(block: Block, rest: Block[], first: boolean): void {
     switch (block.type) {
       case 'heading':
-        return this.heading(block.level, block.text, first);
+        return this.heading(block, rest, first);
       case 'paragraph':
         return this.paragraph(block.text);
       case 'note':
@@ -109,9 +122,9 @@ class PdfWriter {
     return this.doc.y <= this.doc.page.margins.top + 1;
   }
 
-  /** Starts a new page unless `height` still fits on this one. */
+  /** Starts a new page unless `height` still fits on this one, or the page is still empty. */
   private ensure(height: number): void {
-    if (this.doc.y + height > this.bottom) this.doc.addPage();
+    if (!this.atTop && this.doc.y + height > this.bottom) this.doc.addPage();
   }
 
   private hairline(color: string, y = this.doc.y): void {
@@ -125,26 +138,102 @@ class PdfWriter {
 
   // --- Blocks ---
 
-  private heading(level: 2 | 3, text: string, first: boolean): void {
+  private heading(block: Heading, rest: Block[], first: boolean): void {
     const { doc } = this;
-    if (level === 2) {
-      // Keep a heading with at least the start of its section.
-      this.ensure(130);
+    const text = pdfSafe(block.text);
+    this.ensure(this.headingRoom(block, rest));
+    if (block.level === 2) {
       if (!first && !this.atTop) {
         doc.y += 14;
         this.hairline(LINE);
       }
       doc.y += 12;
       doc.font(BOLD).fontSize(14).fillColor(INK);
-      doc.text(pdfSafe(text), this.left, doc.y, { width: this.width });
+      doc.text(text, this.left, doc.y, { width: this.width });
       doc.y += 6;
     } else {
-      this.ensure(96);
       if (!this.atTop) doc.y += 8;
       doc.font(BOLD).fontSize(10.5).fillColor(INK);
-      doc.text(pdfSafe(text), this.left, doc.y, { width: this.width });
+      doc.text(text, this.left, doc.y, { width: this.width });
       doc.y += 4;
     }
+  }
+
+  /**
+   * The room a heading asks for: itself and the start of what it introduces, so that it is
+   * never the last thing on a page.
+   */
+  private headingRoom(block: Heading, rest: Block[]): number {
+    const { doc } = this;
+    doc.font(BOLD).fontSize(block.level === 2 ? 14 : 10.5);
+    const text = doc.heightOfString(pdfSafe(block.text), { width: this.width });
+    // The heading as drawn in the middle of a page, and a point to spare for rounding.
+    const own = (block.level === 2 ? 14 + 12 + text + 6 : 8 + text + 4) + 1;
+    // Never less than a few lines of what follows.
+    const least = block.level === 2 ? 130 : 96;
+
+    // The closing section is short and ends with the small print. Kept whole, it cannot leave
+    // that note alone on a last page.
+    if (block.level === 2 && !rest.some((next) => next.type === 'heading' && next.level === 2)) {
+      const whole = own + this.flowHeight(rest);
+      if (whole <= this.pageHeight / 2) return Math.max(least, whole);
+    }
+    return Math.max(least, own + this.startRoom(rest));
+  }
+
+  /** The room the first of `blocks` asks for before it starts: what has to fit under a heading. */
+  private startRoom(blocks: Block[]): number {
+    const [block, ...rest] = blocks;
+    if (!block) return 0;
+    switch (block.type) {
+      case 'heading':
+        return this.headingRoom(block, rest);
+      case 'note':
+        // A note under a heading is a caption, so what it captions has to fit as well.
+        return this.noteHeight(block.text) + 5 + this.startRoom(rest);
+      case 'paragraph':
+        // Two lines; the rest may run on.
+        return Math.min(this.paragraphHeight(block.text), 30);
+      case 'list': {
+        if (block.items.length === 0) return 0;
+        // An item or a card taller than a page runs on from where it starts.
+        const height = this.itemHeight(block.items[0]);
+        return height < this.pageHeight ? height : 30;
+      }
+      case 'table':
+        return this.tableStart(block.rows, block.footer);
+      case 'stats': {
+        const layout = this.statsLayout(block.items);
+        return 4 + this.tilesHeight(block.items.slice(0, layout.perRow), layout) + STAT_GAP;
+      }
+      case 'split':
+        return this.splitHeight(block.parts);
+      case 'meter':
+        return METER_HEIGHT;
+      case 'cards': {
+        if (block.items.length === 0) return 0;
+        const height = this.cardHeight(block.items[0]);
+        return height < this.pageHeight ? height + 6 : 60;
+      }
+    }
+  }
+
+  /** The height of text blocks set one under the other; other blocks have no fixed height. */
+  private flowHeight(blocks: Block[]): number {
+    return sum(
+      blocks.map((block) => {
+        switch (block.type) {
+          case 'paragraph':
+            return this.paragraphHeight(block.text) + 5;
+          case 'note':
+            return this.noteHeight(block.text) + 5;
+          case 'list':
+            return sum(block.items.map((item) => this.itemHeight(item) + 2.5)) + 3;
+          default:
+            return Infinity;
+        }
+      }),
+    );
   }
 
   private paragraph(text: string): void {
@@ -154,27 +243,36 @@ class PdfWriter {
     doc.y += 5;
   }
 
+  private paragraphHeight(text: string): number {
+    const { doc } = this;
+    doc.font(REGULAR).fontSize(10);
+    return doc.heightOfString(pdfSafe(text), { width: this.width, lineGap: 2.5 });
+  }
+
   private note(text: string): void {
     const { doc } = this;
-    const safe = pdfSafe(text);
-    doc.font(ITALIC).fontSize(8.5).fillColor(MUTED);
-    const height = doc.heightOfString(safe, { width: this.width, lineGap: 1.5 });
+    const height = this.noteHeight(text);
     if (height < this.pageHeight) this.ensure(height);
-    doc.fillColor(MUTED).text(safe, this.left, doc.y, { width: this.width, lineGap: 1.5 });
+    doc.font(ITALIC).fontSize(8.5).fillColor(MUTED);
+    doc.text(pdfSafe(text), this.left, doc.y, { width: this.width, lineGap: 1.5 });
     doc.y += 5;
+  }
+
+  private noteHeight(text: string): number {
+    const { doc } = this;
+    doc.font(ITALIC).fontSize(8.5);
+    return doc.heightOfString(pdfSafe(text), { width: this.width, lineGap: 1.5 });
   }
 
   private list(items: string[]): void {
     const { doc } = this;
-    const indent = 12;
     for (const item of items) {
-      const text = pdfSafe(item);
-      doc.font(REGULAR).fontSize(10).fillColor(INK);
-      const height = doc.heightOfString(text, { width: this.width - indent, lineGap: 2.5 });
+      const height = this.itemHeight(item);
       if (height < this.pageHeight) this.ensure(height);
       doc.circle(this.left + 3, doc.y + 5, 1.4).fill(INK);
-      doc.fillColor(INK).text(text, this.left + indent, doc.y, {
-        width: this.width - indent,
+      doc.font(REGULAR).fontSize(10).fillColor(INK);
+      doc.text(pdfSafe(item), this.left + LIST_INDENT, doc.y, {
+        width: this.width - LIST_INDENT,
         lineGap: 2.5,
       });
       doc.y += 2.5;
@@ -182,22 +280,23 @@ class PdfWriter {
     doc.y += 3;
   }
 
+  private itemHeight(text: string): number {
+    const { doc } = this;
+    doc.font(REGULAR).fontSize(10);
+    return doc.heightOfString(pdfSafe(text), { width: this.width - LIST_INDENT, lineGap: 2.5 });
+  }
+
   private table(columns: Column[], rows: string[][], footer?: string[]): void {
     const { doc } = this;
-    const gutter = 12;
-    const totalWeight = sum(columns.map((column) => column.width));
-    const widths = columns.map((column) => (column.width / totalWeight) * this.width);
-    // Half a gutter on each side of every inner column boundary; the outer edges stay flush.
-    const slots = widths.map((width, i) => {
-      const x = this.left + sum(widths.slice(0, i)) + (i === 0 ? 0 : gutter / 2);
-      const trimmed =
-        width - (i === 0 ? 0 : gutter / 2) - (i === widths.length - 1 ? 0 : gutter / 2);
-      return { x, width: trimmed };
-    });
+    const header = columns.map((column) => column.header);
+    const { slots, scale } = this.tableLayout(columns, rows, footer);
+    const style = (kind: RowKind) => {
+      doc.font(kind === 'body' ? REGULAR : BOLD).fontSize((kind === 'header' ? 8 : 8.5) * scale);
+    };
 
-    const drawRow = (cells: string[], kind: 'header' | 'body' | 'footer') => {
+    const drawRow = (cells: string[], kind: RowKind) => {
       const texts = cells.map(pdfSafe);
-      doc.font(kind === 'body' ? REGULAR : BOLD).fontSize(kind === 'header' ? 8 : 8.5);
+      style(kind);
       const height =
         Math.max(
           ...texts.map((text, i) => doc.heightOfString(text || ' ', { width: slots[i].width })),
@@ -206,12 +305,8 @@ class PdfWriter {
       if (doc.y + height > this.bottom) {
         doc.addPage();
         // Repeat the column headers on the new page.
-        if (kind !== 'header')
-          drawRow(
-            columns.map((column) => column.header),
-            'header',
-          );
-        doc.font(kind === 'body' ? REGULAR : BOLD).fontSize(8.5);
+        if (kind !== 'header') drawRow(header, 'header');
+        style(kind);
       }
 
       const y = doc.y;
@@ -224,70 +319,139 @@ class PdfWriter {
       if (kind !== 'footer') this.hairline(kind === 'header' ? RULE : LINE);
     };
 
-    // A table that fits on a page starts on a new one rather than breaking after a row or two.
-    const estimatedHeight = (rows.length + (footer ? 2 : 1)) * 20;
-    this.ensure(estimatedHeight <= this.pageHeight * 0.6 ? estimatedHeight : 100);
-    drawRow(
-      columns.map((column) => column.header),
-      'header',
-    );
+    this.ensure(this.tableStart(rows, footer));
+    drawRow(header, 'header');
     for (const row of rows) drawRow(row, 'body');
     if (footer) drawRow(footer, 'footer');
     doc.y += 8;
   }
 
+  /** A table that fits on a page starts on a new one rather than breaking after a row or two. */
+  private tableStart(rows: string[][], footer?: string[]): number {
+    const estimatedHeight = (rows.length + (footer ? 2 : 1)) * 20;
+    return estimatedHeight <= this.pageHeight * 0.6 ? estimatedHeight : 100;
+  }
+
+  /**
+   * Where the columns go, and how far the type has to shrink. Columns share the width by
+   * weight, but a figure is never broken in two: a column short of room takes it from the
+   * others, and when there is not enough to go round, the type shrinks.
+   */
+  private tableLayout(columns: Column[], rows: string[][], footer?: string[]) {
+    const { doc } = this;
+    const last = columns.length - 1;
+    const totalWeight = sum(columns.map((column) => column.width));
+    // Half a gutter on each side of every inner column boundary; the outer edges stay flush.
+    const share = columns.map(
+      (column, i) =>
+        (column.width / totalWeight) * this.width -
+        (i === 0 ? 0 : TABLE_GUTTER / 2) -
+        (i === last ? 0 : TABLE_GUTTER / 2),
+    );
+    // Text wraps between words; a figure stays on one line.
+    const need = columns.map((column, i) => {
+      const wrap = column.align === 'left';
+      doc.font(BOLD).fontSize(8);
+      const head = this.widest([column.header], true);
+      doc.font(REGULAR).fontSize(8.5);
+      const body = this.widest(
+        rows.map((row) => row[i] ?? ''),
+        wrap,
+      );
+      doc.font(BOLD);
+      const foot = this.widest([footer?.[i] ?? ''], wrap);
+      return Math.max(head, body, foot) + 1;
+    });
+
+    let x = this.left;
+    const slots = fitColumns(share, need).map((width) => {
+      const slot = { x, width };
+      x += width + TABLE_GUTTER;
+      return slot;
+    });
+    return { slots, scale: clamp(sum(share) / sum(need), MIN_SCALE, 1) };
+  }
+
+  /**
+   * The widest stretch of `texts` that has to stay on one line, in the current font: each word
+   * where the text may wrap, all of it where it may not. PDFKit breaks anything wider than its
+   * box in the middle, which splits a long figure in two.
+   */
+  private widest(texts: string[], wrap: boolean): number {
+    const runs = texts.flatMap((text) => pdfSafe(text).split(wrap ? /[ \n]+/ : '\n'));
+    return Math.max(0, ...runs.map((run) => this.doc.widthOfString(run)));
+  }
+
   private stats(items: Stat[]): void {
     const { doc } = this;
-    const perRow = items.length === 4 ? 4 : 3;
-    const gap = 8;
-    const pad = 9;
-    const tileWidth = (this.width - gap * (perRow - 1)) / perRow;
-    const inner = tileWidth - pad * 2;
+    const layout = this.statsLayout(items);
+    const { perRow, tileWidth, inner, valueSize } = layout;
 
     doc.y += 4;
     for (let i = 0; i < items.length; i += perRow) {
       const row = items.slice(i, i + perRow);
-      const heights = row.map((item) => {
-        let height = pad * 2;
-        height += doc
-          .font(REGULAR)
-          .fontSize(8)
-          .heightOfString(pdfSafe(item.label), { width: inner });
-        height +=
-          2 + doc.font(BOLD).fontSize(12.5).heightOfString(pdfSafe(item.value), { width: inner });
-        if (item.detail) {
-          height +=
-            2 +
-            doc.font(REGULAR).fontSize(8).heightOfString(pdfSafe(item.detail), { width: inner });
-        }
-        return height;
-      });
-      const height = Math.max(...heights);
-      this.ensure(height + gap);
+      const height = this.tilesHeight(row, layout);
+      this.ensure(height + STAT_GAP);
 
       const y = doc.y;
       row.forEach((item, column) => {
-        const x = this.left + column * (tileWidth + gap);
+        const x = this.left + column * (tileWidth + STAT_GAP);
         doc.roundedRect(x, y, tileWidth, height, 4).lineWidth(0.5).strokeColor(LINE).stroke();
         doc.font(REGULAR).fontSize(8).fillColor(MUTED);
-        doc.text(pdfSafe(item.label), x + pad, y + pad, { width: inner });
-        doc.font(BOLD).fontSize(12.5).fillColor(INK);
-        doc.text(pdfSafe(item.value), x + pad, doc.y + 2, { width: inner });
+        doc.text(pdfSafe(item.label), x + STAT_PAD, y + STAT_PAD, { width: inner });
+        doc.font(BOLD).fontSize(valueSize).fillColor(INK);
+        doc.text(pdfSafe(item.value), x + STAT_PAD, doc.y + 2, { width: inner });
         if (item.detail) {
           doc.font(REGULAR).fontSize(8).fillColor(MUTED);
-          doc.text(pdfSafe(item.detail), x + pad, doc.y + 2, { width: inner });
+          doc.text(pdfSafe(item.detail), x + STAT_PAD, doc.y + 2, { width: inner });
         }
       });
-      doc.y = y + height + gap;
+      doc.y = y + height + STAT_GAP;
     }
     doc.y += 2;
   }
 
+  private statsLayout(items: Stat[]) {
+    const perRow = items.length === 4 ? 4 : 3;
+    const tileWidth = (this.width - STAT_GAP * (perRow - 1)) / perRow;
+    const inner = tileWidth - STAT_PAD * 2;
+    // A figure too long for its tile gets smaller type, in every tile, instead of two lines.
+    this.doc.font(BOLD).fontSize(12.5);
+    const widest = this.widest(
+      items.map((item) => item.value),
+      true,
+    );
+    const valueSize = 12.5 * clamp(inner / (widest + 1), MIN_SCALE, 1);
+    return { perRow, tileWidth, inner, valueSize };
+  }
+
+  /** The height of one row of tiles: that of its tallest tile. */
+  private tilesHeight(row: Stat[], { inner, valueSize }: { inner: number; valueSize: number }) {
+    const { doc } = this;
+    const heights = row.map((item) => {
+      let height = STAT_PAD * 2;
+      height += doc.font(REGULAR).fontSize(8).heightOfString(pdfSafe(item.label), { width: inner });
+      height +=
+        2 +
+        doc.font(BOLD).fontSize(valueSize).heightOfString(pdfSafe(item.value), { width: inner });
+      if (item.detail) {
+        height +=
+          2 + doc.font(REGULAR).fontSize(8).heightOfString(pdfSafe(item.detail), { width: inner });
+      }
+      return height;
+    });
+    return Math.max(...heights);
+  }
+
+  private splitHeight(parts: SplitPart[]): number {
+    return 18 + SPLIT_BAR + 8 + Math.ceil(parts.length / 2) * SPLIT_LEGEND_ROW + 10;
+  }
+
   private split(title: string, parts: SplitPart[]): void {
     const { doc } = this;
-    const barHeight = 16;
+    const barHeight = SPLIT_BAR;
     const gap = 1.5;
-    const legendRowHeight = 14;
+    const legendRowHeight = SPLIT_LEGEND_ROW;
     const legendRows = Math.ceil(parts.length / 2);
     // The colour follows the part, not its position, so a part at zero does not repaint the rest.
     const colored = parts.map((part, i) => ({
@@ -296,7 +460,7 @@ class PdfWriter {
     }));
     const drawn = colored.filter((part) => part.amount > 0);
 
-    this.ensure(18 + barHeight + 8 + legendRows * legendRowHeight + 10);
+    this.ensure(this.splitHeight(parts));
     doc.y += 4;
     doc.font(BOLD).fontSize(10).fillColor(INK);
     doc.text(pdfSafe(title), this.left, doc.y, { width: this.width });
@@ -344,7 +508,7 @@ class PdfWriter {
     const { doc } = this;
     const width = Math.min(this.width, 300);
     const trackHeight = 5;
-    this.ensure(46);
+    this.ensure(METER_HEIGHT);
     doc.y += 2;
 
     const y = doc.y;
@@ -369,7 +533,7 @@ class PdfWriter {
 
   private cards(items: Card[]): void {
     const { doc } = this;
-    const pad = 9;
+    const pad = CARD_PAD;
     const inner = this.width - pad * 2;
     const bodyOptions = { width: inner, lineGap: 2 };
 
@@ -378,13 +542,8 @@ class PdfWriter {
       const meta = card.meta ? pdfSafe(card.meta) : null;
       const body = card.body.map(pdfSafe);
 
-      let height = pad * 2;
-      height += doc.font(BOLD).fontSize(10).heightOfString(title, { width: inner });
-      if (meta) height += 2 + doc.font(REGULAR).fontSize(8).heightOfString(meta, { width: inner });
-      doc.font(REGULAR).fontSize(9.5);
-      for (const line of body) height += 4 + doc.heightOfString(line, bodyOptions);
-
       // A card taller than a page (very long advisor text) flows across pages without a border.
+      const height = this.cardHeight(card);
       const fitsOnPage = height < this.pageHeight;
       if (fitsOnPage) this.ensure(height + 6);
       const y = doc.y;
@@ -417,6 +576,22 @@ class PdfWriter {
     doc.y += 2;
   }
 
+  private cardHeight(card: Card): number {
+    const { doc } = this;
+    const inner = this.width - CARD_PAD * 2;
+    let height = CARD_PAD * 2;
+    height += doc.font(BOLD).fontSize(10).heightOfString(pdfSafe(card.title), { width: inner });
+    if (card.meta) {
+      height +=
+        2 + doc.font(REGULAR).fontSize(8).heightOfString(pdfSafe(card.meta), { width: inner });
+    }
+    doc.font(REGULAR).fontSize(9.5);
+    for (const line of card.body) {
+      height += 4 + doc.heightOfString(pdfSafe(line), { width: inner, lineGap: 2 });
+    }
+    return height;
+  }
+
   private footers(title: string): void {
     const { doc } = this;
     const range = doc.bufferedPageRange();
@@ -434,6 +609,21 @@ class PdfWriter {
       doc.page.margins.bottom = margin;
     }
   }
+}
+
+/**
+ * Column widths that give each column what it needs. A column short of room takes it from
+ * those with room to spare; when there is not enough to go round, every column gets the same
+ * fraction of its need.
+ */
+function fitColumns(share: number[], need: number[]): number[] {
+  const short = sum(need.map((wanted, i) => Math.max(0, wanted - share[i])));
+  if (short === 0) return share;
+  const spare = sum(share.map((width, i) => Math.max(0, width - need[i])));
+  if (spare <= short) return need.map((wanted) => (wanted * sum(share)) / sum(need));
+  return share.map((width, i) =>
+    width > need[i] ? width - ((width - need[i]) * short) / spare : need[i],
+  );
 }
 
 const SUBSTITUTES: [RegExp, string][] = [

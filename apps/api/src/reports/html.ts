@@ -146,9 +146,11 @@ li{margin:0 0 5px;max-width:70ch}
 .note{font-style:italic}
 .table-wrap{overflow-x:auto;margin:0 0 12px}
 table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
-th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;border-bottom:1px solid var(--rule);padding:6px 10px 6px 0;white-space:nowrap}
-td{border-bottom:1px solid var(--line);padding:7px 10px 7px 0;vertical-align:top}
-th.num,td.num{text-align:right;padding:7px 0 7px 10px;white-space:nowrap}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;border-bottom:1px solid var(--rule);padding:6px 8px;white-space:nowrap}
+td{border-bottom:1px solid var(--line);padding:7px 8px;vertical-align:top}
+th:first-child,td:first-child{padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+th.num,td.num{text-align:right;white-space:nowrap}
 tfoot td{font-weight:600;border-bottom:0;border-top:1px solid var(--rule)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:14px 0 6px}
 .stats div{border:1px solid var(--line);border-radius:8px;padding:12px 14px;break-inside:avoid}
