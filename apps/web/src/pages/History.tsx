@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { HealthStatus } from '../components/badges.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { TableScroll } from '../components/TableScroll.tsx';
 import { formatDate, formatDateTime } from '../format.ts';
 
 function formatValue(unit: ComparisonUnit, value: number, currency: Currency): string {
@@ -81,7 +82,7 @@ export function Comparison({
       </div>
 
       {(moved || !sameCurrency) && (
-        <div className="table-scroll">
+        <TableScroll>
           <table className="data-table data-table-compact">
             <caption className="visually-hidden">
               Headline figures of version {previous.number} and version {current.number}
@@ -113,13 +114,13 @@ export function Comparison({
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
 
       {moved && categories.length > 0 && (
         <>
           <h4 className="subsection-title table-title">Budget by category</h4>
-          <div className="table-scroll">
+          <TableScroll>
             <table className="data-table data-table-compact">
               <caption className="visually-hidden">
                 Budget by category in version {previous.number} and version {current.number}
@@ -151,7 +152,7 @@ export function Comparison({
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
         </>
       )}
     </section>
@@ -175,7 +176,7 @@ export function Versions({
       <div className="card-pad">
         <h3 id="versions-title">All versions</h3>
       </div>
-      <div className="table-scroll">
+      <TableScroll>
         <table className="data-table">
           <caption className="visually-hidden">Saved versions of this plan, newest first</caption>
           <thead>
@@ -227,7 +228,7 @@ export function Versions({
             })}
           </tbody>
         </table>
-      </div>
+      </TableScroll>
     </section>
   );
 }

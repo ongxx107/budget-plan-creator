@@ -56,8 +56,10 @@ export function SplitBar({ title, parts }: SplitBarProps) {
           <li key={part.label}>
             <span className={`swatch series-${part.slot}`} aria-hidden="true" />
             <span className="split-legend-label">{part.label}</span>
-            <span className="split-legend-amount">{part.display}</span>
-            <span className="split-legend-share">{pct(part.share)}</span>
+            <span className="split-legend-figures">
+              <span className="split-legend-amount">{part.display}</span>
+              <span className="split-legend-share">{pct(part.share)}</span>
+            </span>
           </li>
         ))}
       </ul>

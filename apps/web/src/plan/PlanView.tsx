@@ -6,6 +6,7 @@ import {
   type BudgetPlan,
 } from '@budget-plan/shared';
 import { useEffect, useRef, type ReactNode } from 'react';
+import { useScrollEdges } from '../components/useScrollEdges.ts';
 import type { AdvisorState } from './advisor.ts';
 import { AdvisorPanel } from './AdvisorPanel.tsx';
 import { Allocation } from './Allocation.tsx';
@@ -41,6 +42,7 @@ export function PlanView({
   extra,
 }: PlanViewProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const sectionLinks = useScrollEdges<HTMLUListElement>();
   const { business } = plan;
   const insights = advisor.status === 'ready' ? advisor.response.insights : null;
 
@@ -81,7 +83,7 @@ export function PlanView({
       {banner}
 
       <nav className="section-nav" aria-label="Plan sections">
-        <ul>
+        <ul ref={sectionLinks}>
           {sections.map((section) => (
             <li key={section.id}>
               <a href={`#${section.id}`}>{section.title}</a>

@@ -9,6 +9,7 @@ import {
 import { Status } from '../components/badges.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { SplitBar, type SplitPart } from '../components/SplitBar.tsx';
+import { TableScroll } from '../components/TableScroll.tsx';
 
 /** Where the money goes next year: the split of revenue, then every budget line. */
 export function Allocation({ plan }: { plan: BudgetPlan }) {
@@ -70,7 +71,7 @@ export function Allocation({ plan }: { plan: BudgetPlan }) {
       </div>
 
       <div className="card card-flush">
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Budget by category">
+        <TableScroll label="Budget by category">
           <table className="data-table">
             <caption className="visually-hidden">
               Budget by category: this year, next year, and where next year sits against the
@@ -127,7 +128,7 @@ export function Allocation({ plan }: { plan: BudgetPlan }) {
               </tr>
             </tfoot>
           </table>
-        </div>
+        </TableScroll>
         <p className="fine-print card-foot">
           Reference ranges are rules of thumb for{' '}
           {plan.business.industry === 'other' ? 'small businesses' : 'the industry'}, as a share of

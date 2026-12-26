@@ -2,6 +2,7 @@ import { INDUSTRY_LABELS, money, STAGE_LABELS, type SavedPlanSummary } from '@bu
 import { Link, useNavigate } from 'react-router';
 import { listSavedPlans } from '../api.ts';
 import { HealthStatus } from '../components/badges.tsx';
+import { TableScroll } from '../components/TableScroll.tsx';
 import { formatDate } from '../format.ts';
 import { usePlanner } from '../planner/planner.ts';
 import { PageLoading, PageMessage } from './PageMessage.tsx';
@@ -45,7 +46,7 @@ export function PlansPage() {
         </div>
       ) : (
         <div className="card card-flush">
-          <div className="table-scroll">
+          <TableScroll>
             <table className="data-table">
               <caption className="visually-hidden">
                 Saved plans, with the figures of each plan’s latest version
@@ -72,7 +73,7 @@ export function PlansPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
         </div>
       )}
     </div>

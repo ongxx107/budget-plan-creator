@@ -7,6 +7,7 @@ import {
   type BudgetPlan,
 } from '@budget-plan/shared';
 import { SeverityStatus, SourceTag } from '../components/badges.tsx';
+import { TableScroll } from '../components/TableScroll.tsx';
 
 interface RisksProps {
   plan: BudgetPlan;
@@ -64,7 +65,7 @@ export function Risks({ plan, insights }: RisksProps) {
             costs move with revenue; every other budget is held as planned.
           </p>
         </div>
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Scenarios">
+        <TableScroll label="Scenarios">
           <table className="data-table">
             <thead>
               <tr>
@@ -112,7 +113,7 @@ export function Risks({ plan, insights }: RisksProps) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       </section>
 
       <section aria-labelledby="contingency-title">
