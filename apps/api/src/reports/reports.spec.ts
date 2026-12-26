@@ -3,7 +3,7 @@ import { MAX_AMOUNT, SAMPLE_INPUT, type BudgetInput } from '@budget-plan/shared'
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_INSIGHTS } from '../../test/fixtures.js';
 import { buildPlan } from '../engine/engine.js';
-import { buildReportDocument, type Block } from './document.js';
+import { buildReportDocument, type Block, type Column, type ReportDocument } from './document.js';
 import { renderHtml } from './html.js';
 import { renderMarkdown } from './markdown.js';
 import { pdfSafe, renderPdf } from './pdf.js';
@@ -202,6 +202,122 @@ describe('renderPdf', () => {
 
       expect(endings.filter((line) => line && titles.includes(line))).toEqual([]);
     }
+  });
+
+  it('keeps a note with the end of the block above it', async () => {
+    const NOTE = 'Small print for the block above.';
+    const TEXT = 'Costs rise with inflation and payroll grows with part of any revenue growth. ';
+    const columns: Column[] = [
+      { header: 'Category', align: 'left', width: 3 },
+      { header: 'Budget', align: 'right', width: 1 },
+    ];
+    const smallTable: Block = {
+      type: 'table',
+      columns,
+      rows: [['Rent', '$1,200']],
+      footer: ['Total', '$1,200'],
+    };
+    const endings: Record<string, Block> = {
+      'a long paragraph': { type: 'paragraph', text: TEXT.repeat(8).trim() },
+      'a short paragraph': { type: 'paragraph', text: 'One line of text.' },
+      'a list': { type: 'list', items: ['First item.', 'Second item.', 'Third item.'] },
+      'one list item': { type: 'list', items: ['The only item.'] },
+      cards: {
+        type: 'cards',
+        items: [
+          { title: 'First card', meta: 'High priority', body: ['What to do.', 'First step.'] },
+          { title: 'Second card', body: ['What to do.'] },
+        ],
+      },
+      'one card': { type: 'cards', items: [{ title: 'Only card', body: ['What to do.'] }] },
+      'a small table': smallTable,
+      // Its rows are several lines high, so it is taller than the renderer expects at its start.
+      'a table of long cells': {
+        type: 'table',
+        columns,
+        rows: Array.from({ length: 2 }, () => [TEXT.repeat(3).trim(), '$1,200']),
+      },
+      tiles: { type: 'stats', items: [{ label: 'Target', value: '$1,200', detail: '6 months' }] },
+      'a split': {
+        type: 'split',
+        title: 'How revenue is used',
+        parts: [{ label: 'Costs', amount: 1200, display: '$1,200', sharePct: 100 }],
+      },
+      'a meter': { type: 'meter', label: 'Funded', pct: 40, caption: '$480 of $1,200' },
+    };
+    // Under a heading the note is a long one. A heading always asks for more room than a short
+    // block and a one-line note take, which would hide whether it counts the note.
+    const cases = [
+      { titled: true, note: Array.from({ length: 5 }, () => NOTE).join('\n'), from: 30 },
+      { titled: false, note: NOTE, from: 35 },
+    ];
+
+    const problems: string[] = [];
+
+    for (const [name, ending] of Object.entries(endings)) {
+      for (const { titled, note, from } of cases) {
+        const notePages = new Set<number>();
+        let atFoot = 0;
+        // The block is pushed down the page and over its foot in small steps: a line above it
+        // is 14.1 points high, and a line set as a note is 2.3 points higher.
+        for (let lines = from; lines < from + 13; lines++) {
+          for (let notes = 0; notes < 7; notes++) {
+            const document: ReportDocument = {
+              title: 'Report',
+              subtitle: 'Prepared for a test',
+              blocks: [
+                ...Array.from({ length: notes }, (): Block => ({ type: 'note', text: '-' })),
+                {
+                  type: 'paragraph',
+                  text: Array.from({ length: lines - notes }, () => '-').join('\n'),
+                },
+                ...(titled ? [{ type: 'heading', level: 3, text: 'Section' } as const] : []),
+                ending,
+                { type: 'note', text: note },
+                { type: 'paragraph', text: 'What comes next.' },
+              ],
+            };
+            const pages = pdfPages(await renderPdf(document)).map((page) => page.slice(0, -2));
+            const text = pages.flat().join(' ').replace(/\s+/g, ' ');
+            const noteLines = pages.map((page) => page.filter((line) => line === NOTE).length);
+            notePages.add(noteLines.findIndex(Boolean));
+            // The note is the last thing on the first page.
+            if (noteLines[0] > 0 && !pages[0].includes('What comes next.')) atFoot++;
+            const where = `${name}, ${titled ? 'titled, ' : ''}${lines} lines, ${notes} as notes`;
+            const fail = (what: string) => problems.push(`${what}: ${where}`);
+
+            // All of the note is on one page, and not at its top, where it would read as a
+            // caption of what comes next.
+            if (noteLines.filter(Boolean).join() !== `${note.split('\n').length}`) {
+              fail('note in pieces');
+            }
+            if (pages.some((page) => page[0] === NOTE)) fail('note at the top of a page');
+            if (pages.some((page) => page.at(-1) === 'Section')) fail('heading left behind');
+            // Nothing is lost or repeated where a paragraph is split.
+            if (ending.type === 'paragraph' && !text.includes(ending.text)) fail('text changed');
+            // A small table moves as a whole and does not leave its header behind.
+            if (
+              ending === smallTable &&
+              pages.flat().filter((line) => line === 'Category').length > 1
+            ) {
+              fail('small table split');
+            }
+          }
+        }
+        // The steps have to take the note from the first page to the second.
+        if ([...notePages].sort().join() !== '0,1') {
+          problems.push(`foot of the page not reached: ${name}`);
+        }
+        // A note that still fits stays where it is. From the step that takes the line under
+        // it off the page to the step that takes the note off, the block moves down 16.6
+        // points: 7 steps or more. A heading and a small table ask for room in round figures.
+        if (!titled && ending !== smallTable && atFoot < 7) {
+          problems.push(`note moved off the page too soon: ${name}`);
+        }
+      }
+    }
+
+    expect(problems).toEqual([]);
   });
 
   it('prints a figure in one piece, however long', async () => {

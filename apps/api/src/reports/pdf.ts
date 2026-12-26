@@ -35,6 +35,12 @@ const SPLIT_BAR = 16;
 const SPLIT_LEGEND_ROW = 14;
 const METER_HEIGHT = 46;
 const CARD_PAD = 9;
+const PARAGRAPH_LINE_GAP = 2.5;
+/**
+ * What a note needs above it when it follows a block of each kind: the space the block leaves
+ * under itself, less any of it that the last piece of the block already asks room for.
+ */
+const NOTE_GAP = { paragraph: 5, list: 5.5, table: 8, stats: 2, split: 2, meter: 0, cards: 2 };
 /** How far type may shrink to keep a long figure in one piece. */
 const MIN_SCALE = 0.7;
 
@@ -84,27 +90,32 @@ class PdfWriter {
     this.footers(document.title);
   }
 
-  /** `rest` is what follows the block: a heading looks ahead, so it is not left behind. */
+  /**
+   * `rest` is what follows the block. A heading looks ahead, so it is not left behind. So does
+   * a block with a note under it: the note belongs to that block, and at the top of the next
+   * page it would read as a caption of what comes after.
+   */
   private block(block: Block, rest: Block[], first: boolean): void {
+    const noteRoom = this.noteRoom(block, rest);
     switch (block.type) {
       case 'heading':
         return this.heading(block, rest, first);
       case 'paragraph':
-        return this.paragraph(block.text);
+        return this.paragraph(block.text, noteRoom);
       case 'note':
         return this.note(block.text);
       case 'list':
-        return this.list(block.items);
+        return this.list(block.items, noteRoom);
       case 'table':
-        return this.table(block.columns, block.rows, block.footer);
+        return this.table(block.columns, block.rows, block.footer, noteRoom);
       case 'stats':
-        return this.stats(block.items);
+        return this.stats(block.items, noteRoom);
       case 'split':
-        return this.split(block.title, block.parts);
+        return this.split(block.title, block.parts, noteRoom);
       case 'meter':
-        return this.meter(block.label, block.pct, block.caption);
+        return this.meter(block.label, block.pct, block.caption, noteRoom);
       case 'cards':
-        return this.cards(block.items);
+        return this.cards(block.items, noteRoom);
     }
   }
 
@@ -185,37 +196,56 @@ class PdfWriter {
   private startRoom(blocks: Block[]): number {
     const [block, ...rest] = blocks;
     if (!block) return 0;
+    // Where the start of a block is all of it, the note under it has to fit as well.
+    const noteRoom = this.noteRoom(block, rest);
     switch (block.type) {
       case 'heading':
         return this.headingRoom(block, rest);
       case 'note':
         // A note under a heading is a caption, so what it captions has to fit as well.
         return this.noteHeight(block.text) + 5 + this.startRoom(rest);
-      case 'paragraph':
+      case 'paragraph': {
         // Two lines; the rest may run on.
-        return Math.min(this.paragraphHeight(block.text), 30);
+        const height = this.paragraphHeight(block.text);
+        return height > 30 ? 30 : height + noteRoom;
+      }
       case 'list': {
         if (block.items.length === 0) return 0;
         // An item or a card taller than a page runs on from where it starts.
         const height = this.itemHeight(block.items[0]);
-        return height < this.pageHeight ? height : 30;
+        if (height >= this.pageHeight) return 30;
+        return block.items.length > 1 ? height : height + noteRoom;
       }
       case 'table':
-        return this.tableStart(block.rows, block.footer);
+        return this.tableStart(block.rows, block.footer) + noteRoom;
       case 'stats': {
         const layout = this.statsLayout(block.items);
-        return 4 + this.tilesHeight(block.items.slice(0, layout.perRow), layout) + STAT_GAP;
+        const height = 4 + this.tilesHeight(block.items.slice(0, layout.perRow), layout) + STAT_GAP;
+        return block.items.length > layout.perRow ? height : height + noteRoom;
       }
       case 'split':
-        return this.splitHeight(block.parts);
+        return this.splitHeight(block.parts) + noteRoom;
       case 'meter':
-        return METER_HEIGHT;
+        return METER_HEIGHT + noteRoom;
       case 'cards': {
         if (block.items.length === 0) return 0;
         const height = this.cardHeight(block.items[0]);
-        return height < this.pageHeight ? height + 6 : 60;
+        if (height >= this.pageHeight) return 60;
+        return block.items.length > 1 ? height + 6 : height + 6 + noteRoom;
       }
     }
+  }
+
+  /**
+   * The room a note right after `block` needs. The last piece of the block asks for it as
+   * well as for itself, so the note never goes over the page alone. It is no more than the
+   * note takes, and a hair for rounding: a note that fits where it is stays there.
+   */
+  private noteRoom(block: Block, rest: Block[]): number {
+    const [next] = rest;
+    // Under a heading a note is a caption, which `startRoom` sees to.
+    if (next?.type !== 'note' || block.type === 'heading' || block.type === 'note') return 0;
+    return NOTE_GAP[block.type] + this.noteHeight(next.text) + 0.1;
   }
 
   /** The height of text blocks set one under the other; other blocks have no fixed height. */
@@ -236,17 +266,51 @@ class PdfWriter {
     );
   }
 
-  private paragraph(text: string): void {
+  private paragraph(text: string, noteRoom: number): void {
     const { doc } = this;
-    doc.font(REGULAR).fontSize(10).fillColor(INK);
-    doc.text(pdfSafe(text), this.left, doc.y, { width: this.width, lineGap: 2.5 });
+    const draw = (part: string) => {
+      doc.font(REGULAR).fontSize(10).fillColor(INK);
+      doc.text(part, this.left, doc.y, { width: this.width, lineGap: PARAGRAPH_LINE_GAP });
+    };
+    const whole = pdfSafe(text);
+    const height = this.paragraphHeight(whole);
+    // PDFKit sets a line wherever the line itself fits, without the gap under it.
+    const endsHere = doc.y + height - PARAGRAPH_LINE_GAP <= this.bottom + 0.1;
+
+    if (noteRoom > 0 && endsHere && doc.y + height + noteRoom > this.bottom) {
+      // The paragraph ends at the foot of the page and leaves no room for its note. Its last
+      // lines go over the page, so the note has the end of the paragraph above it.
+      const [head, tail] = this.beforeLastLines(whole, height);
+      if (head) draw(head);
+      if (!this.atTop) doc.addPage();
+      draw(tail);
+    } else {
+      draw(whole);
+    }
     doc.y += 5;
   }
 
   private paragraphHeight(text: string): number {
     const { doc } = this;
     doc.font(REGULAR).fontSize(10);
-    return doc.heightOfString(pdfSafe(text), { width: this.width, lineGap: 2.5 });
+    return doc.heightOfString(pdfSafe(text), { width: this.width, lineGap: PARAGRAPH_LINE_GAP });
+  }
+
+  /**
+   * Splits a paragraph in front of its last two lines, or its last line where it has fewer
+   * than four. Lines fill up from the start, so the first part is set as it is within the
+   * whole paragraph. One line cannot be split: it comes back as the second part.
+   */
+  private beforeLastLines(text: string, height: number): [string, string] {
+    const line = this.paragraphHeight('x');
+    const lines = Math.round(height / line);
+    const keep = (lines - (lines < 4 ? 1 : 2)) * line + 0.5;
+    // Each word with the space or line break after it.
+    const words = text.split(/(?<=[ \n])/);
+    const head = (count: number) => words.slice(0, count).join('').trimEnd();
+    let count = words.length - 1;
+    while (count > 0 && this.paragraphHeight(head(count)) > keep) count--;
+    return [head(count), words.slice(count).join('').trimStart()];
   }
 
   private note(text: string): void {
@@ -264,11 +328,12 @@ class PdfWriter {
     return doc.heightOfString(pdfSafe(text), { width: this.width, lineGap: 1.5 });
   }
 
-  private list(items: string[]): void {
+  private list(items: string[], noteRoom: number): void {
     const { doc } = this;
-    for (const item of items) {
+    for (const [i, item] of items.entries()) {
       const height = this.itemHeight(item);
-      if (height < this.pageHeight) this.ensure(height);
+      const last = i === items.length - 1;
+      if (height < this.pageHeight) this.ensure(last ? height + noteRoom : height);
       doc.circle(this.left + 3, doc.y + 5, 1.4).fill(INK);
       doc.font(REGULAR).fontSize(10).fillColor(INK);
       doc.text(pdfSafe(item), this.left + LIST_INDENT, doc.y, {
@@ -286,7 +351,12 @@ class PdfWriter {
     return doc.heightOfString(pdfSafe(text), { width: this.width - LIST_INDENT, lineGap: 2.5 });
   }
 
-  private table(columns: Column[], rows: string[][], footer?: string[]): void {
+  private table(
+    columns: Column[],
+    rows: string[][],
+    footer: string[] | undefined,
+    noteRoom: number,
+  ): void {
     const { doc } = this;
     const header = columns.map((column) => column.header);
     const { slots, scale } = this.tableLayout(columns, rows, footer);
@@ -294,7 +364,8 @@ class PdfWriter {
       doc.font(kind === 'body' ? REGULAR : BOLD).fontSize((kind === 'header' ? 8 : 8.5) * scale);
     };
 
-    const drawRow = (cells: string[], kind: RowKind) => {
+    // `room` is what has to fit under the row on the same page.
+    const drawRow = (cells: string[], kind: RowKind, room = 0) => {
       const texts = cells.map(pdfSafe);
       style(kind);
       const height =
@@ -302,7 +373,7 @@ class PdfWriter {
           ...texts.map((text, i) => doc.heightOfString(text || ' ', { width: slots[i].width })),
         ) + 8;
 
-      if (doc.y + height > this.bottom) {
+      if (doc.y + height + room > this.bottom) {
         doc.addPage();
         // Repeat the column headers on the new page.
         if (kind !== 'header') drawRow(header, 'header');
@@ -319,10 +390,13 @@ class PdfWriter {
       if (kind !== 'footer') this.hairline(kind === 'header' ? RULE : LINE);
     };
 
-    this.ensure(this.tableStart(rows, footer));
+    this.ensure(this.tableStart(rows, footer) + noteRoom);
     drawRow(header, 'header');
-    for (const row of rows) drawRow(row, 'body');
-    if (footer) drawRow(footer, 'footer');
+    const all: [string[], RowKind][] = rows.map((row) => [row, 'body']);
+    if (footer) all.push([footer, 'footer']);
+    for (const [i, [cells, kind]] of all.entries()) {
+      drawRow(cells, kind, i === all.length - 1 ? noteRoom : 0);
+    }
     doc.y += 8;
   }
 
@@ -382,7 +456,7 @@ class PdfWriter {
     return Math.max(0, ...runs.map((run) => this.doc.widthOfString(run)));
   }
 
-  private stats(items: Stat[]): void {
+  private stats(items: Stat[], noteRoom: number): void {
     const { doc } = this;
     const layout = this.statsLayout(items);
     const { perRow, tileWidth, inner, valueSize } = layout;
@@ -391,7 +465,8 @@ class PdfWriter {
     for (let i = 0; i < items.length; i += perRow) {
       const row = items.slice(i, i + perRow);
       const height = this.tilesHeight(row, layout);
-      this.ensure(height + STAT_GAP);
+      const last = i + perRow >= items.length;
+      this.ensure(height + STAT_GAP + (last ? noteRoom : 0));
 
       const y = doc.y;
       row.forEach((item, column) => {
@@ -447,7 +522,7 @@ class PdfWriter {
     return 18 + SPLIT_BAR + 8 + Math.ceil(parts.length / 2) * SPLIT_LEGEND_ROW + 10;
   }
 
-  private split(title: string, parts: SplitPart[]): void {
+  private split(title: string, parts: SplitPart[], noteRoom: number): void {
     const { doc } = this;
     const barHeight = SPLIT_BAR;
     const gap = 1.5;
@@ -460,7 +535,7 @@ class PdfWriter {
     }));
     const drawn = colored.filter((part) => part.amount > 0);
 
-    this.ensure(this.splitHeight(parts));
+    this.ensure(this.splitHeight(parts) + noteRoom);
     doc.y += 4;
     doc.font(BOLD).fontSize(10).fillColor(INK);
     doc.text(pdfSafe(title), this.left, doc.y, { width: this.width });
@@ -504,11 +579,11 @@ class PdfWriter {
     doc.y = legendTop + legendRows * legendRowHeight + 8;
   }
 
-  private meter(label: string, value: number, caption: string): void {
+  private meter(label: string, value: number, caption: string, noteRoom: number): void {
     const { doc } = this;
     const width = Math.min(this.width, 300);
     const trackHeight = 5;
-    this.ensure(METER_HEIGHT);
+    this.ensure(METER_HEIGHT + noteRoom);
     doc.y += 2;
 
     const y = doc.y;
@@ -531,13 +606,13 @@ class PdfWriter {
     doc.y += 6;
   }
 
-  private cards(items: Card[]): void {
+  private cards(items: Card[], noteRoom: number): void {
     const { doc } = this;
     const pad = CARD_PAD;
     const inner = this.width - pad * 2;
     const bodyOptions = { width: inner, lineGap: 2 };
 
-    for (const card of items) {
+    for (const [i, card] of items.entries()) {
       const title = pdfSafe(card.title);
       const meta = card.meta ? pdfSafe(card.meta) : null;
       const body = card.body.map(pdfSafe);
@@ -545,7 +620,8 @@ class PdfWriter {
       // A card taller than a page (very long advisor text) flows across pages without a border.
       const height = this.cardHeight(card);
       const fitsOnPage = height < this.pageHeight;
-      if (fitsOnPage) this.ensure(height + 6);
+      const last = i === items.length - 1;
+      if (fitsOnPage) this.ensure(height + 6 + (last ? noteRoom : 0));
       const y = doc.y;
       if (fitsOnPage) {
         doc
