@@ -318,7 +318,9 @@ describe('renderPdf', () => {
     }
 
     expect(problems).toEqual([]);
-  });
+    // Some two thousand documents take about two seconds, which a slow machine could stretch
+    // past the usual limit of five.
+  }, 20_000);
 
   it('prints a figure in one piece, however long', async () => {
     const swiss = largest();
